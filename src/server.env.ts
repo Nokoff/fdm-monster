@@ -50,13 +50,17 @@ export function fetchServerPort() {
 
 export function setupSentry() {
   const logger = new Logger("FDM-Environment");
-  const sentryDsnToken = getEnvOrDefault(AppConstants.sentryCustomDsnToken, AppConstants.sentryCustomDsnDefault);
+  // Farm fork: no telemetry leaves the LAN unless an operator explicitly configures their own DSN.
+  const sentryDsnToken = getEnvOrDefault(AppConstants.sentryCustomDsnToken, "");
+  if (!sentryDsnToken) {
+    logger.log("Sentry disabled (SENTRY_CUSTOM_DSN not set)");
+  }
 
   Sentry.init({
-    dsn: sentryDsnToken,
+    dsn: sentryDsnToken || undefined,
     environment: process.env.NODE_ENV,
     release: process.env.npm_package_version,
-    enabled: !isTestEnvironment(),
+    enabled: !!sentryDsnToken && !isTestEnvironment(),
     tracesSampleRate: isProductionEnvironment() ? 0.25 : 1,
   });
 
