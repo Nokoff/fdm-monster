@@ -6,6 +6,7 @@ describe("load-controllers test", () => {
       "/src/controllers/api-key.controller.ts",
       "/src/controllers/auth.controller.ts",
       "/src/controllers/batch-call.controller.ts",
+      "/src/controllers/camera-proxy.controller.ts",
       "/src/controllers/camera-stream.controller.ts",
       "/src/controllers/file-storage.controller.ts",
       "/src/controllers/first-time-setup.controller.ts",

@@ -53,6 +53,8 @@ export const DITokens = {
   bambuFtpAdapter: "bambuFtpAdapter",
   bambuMqttAdapter: "bambuMqttAdapter",
   cameraStreamService: "cameraStreamService",
+  cameraHubService: "cameraHubService",
+  cameraTicketService: "cameraTicketService",
   socketFactory: "socketFactory",
   printerApiFactory: "printerApiFactory",
   printerLogin: "printerLogin",

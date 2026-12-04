@@ -39,6 +39,8 @@ import { TestPrinterSocketStore } from "./state/test-printer-socket.store";
 import { PrinterEventsCache } from "./state/printer-events.cache";
 import { LogDumpService } from "./services/core/logs-manager.service";
 import { CameraStreamService } from "./services/orm/camera-stream.service";
+import { CameraHubService } from "./services/camera/camera-hub.service";
+import { CameraTicketService } from "./services/camera/camera-ticket.service";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -96,6 +98,8 @@ export function configureContainer() {
     [di.floorService]: asClass(FloorService).singleton(),
     [di.floorPositionService]: asClass(FloorPositionService).singleton(),
     [di.cameraStreamService]: asClass(CameraStreamService).singleton(),
+    [di.cameraHubService]: asClass(CameraHubService).singleton(),
+    [di.cameraTicketService]: asClass(CameraTicketService).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

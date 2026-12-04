@@ -29,4 +29,8 @@ export class CameraStream {
 
   @Column({ nullable: false, default: false })
   flipVertical: boolean;
+
+  /** "url" (plain MJPEG URL), "bambu" (LAN camera on :6000) or "snapmaker" (U1 monitor snapshots) */
+  @Column({ type: "varchar", nullable: false, default: "url" })
+  sourceType: string;
 }
