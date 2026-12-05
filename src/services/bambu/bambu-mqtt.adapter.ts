@@ -21,6 +21,21 @@ export interface BambuEventDto {
   printerType: typeof BambuType;
 }
 
+/** Merges an incremental Bambu report into the previous state; nested objects merge one level deep, arrays replace. */
+export function mergeBambuState(
+  previous: Record<string, any> | null,
+  update: Record<string, any>,
+): Record<string, any> {
+  if (!previous) return { ...update };
+  const merged: Record<string, any> = { ...previous };
+  for (const [key, value] of Object.entries(update)) {
+    const prev = previous[key];
+    const isPlain = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+    merged[key] = isPlain(value) && isPlain(prev) ? { ...prev, ...value } : value;
+  }
+  return merged;
+}
+
 export class BambuMqttAdapter implements IWebsocketAdapter {
   protected readonly logger: LoggerService;
   private readonly settingsStore: SettingsStore;
@@ -494,7 +509,9 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       const payload = JSON.parse(message.toString());
 
       if (topic.endsWith("/report") && payload.print) {
-        this.lastState = payload.print as PrintData;
+        // Farm fork: after the first full report the printer only sends changed fields, so merge them
+        // into the last known state instead of replacing it (keeps gcode_state, targets, AMS, ...).
+        this.lastState = mergeBambuState(this.lastState, payload.print) as PrintData;
 
         if (this.isFirstMessage) {
           this.logger.debug("Initial message received");

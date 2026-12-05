@@ -254,3 +254,17 @@ describe("GET /farm/live", () => {
     expect(live.find((p: any) => p.printerId === created.body.id)).toMatchObject({ online: false, state: "offline" });
   });
 });
+
+describe("Bambu incremental state merge", () => {
+  it("keeps fields from earlier reports when a partial update arrives", async () => {
+    const { mergeBambuState } = await import("@/services/bambu/bambu-mqtt.adapter");
+    const full = mergeBambuState(null, p1sState);
+    const partial = mergeBambuState(full, { mc_percent: 43, nozzle_temper: 221, ams: { tray_now: "0" } });
+    expect(partial.gcode_state).toBe("RUNNING");
+    expect(partial.mc_percent).toBe(43);
+    expect(partial.nozzle_target_temper).toBe(220);
+    expect(partial.ams.tray_now).toBe("0");
+    expect(partial.ams.ams).toHaveLength(1);
+    expect(mapBambuState(partial).filaments.find((f) => f.active)?.label).toBe("AMS 1·1");
+  });
+});
