@@ -46,6 +46,7 @@ import { FarmDispatchService } from "./services/farm/farm-dispatch.service";
 import { FarmDispatchTask } from "./tasks/farm-dispatch.task";
 import { FarmCostingService } from "./services/farm/farm-costing.service";
 import { FarmOrderService } from "./services/farm/farm-order.service";
+import { LiveStatusService } from "./services/farm/live-status.service";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -110,6 +111,7 @@ export function configureContainer() {
     [di.farmDispatchTask]: asClass(FarmDispatchTask).singleton(),
     [di.farmCostingService]: asClass(FarmCostingService).singleton(),
     [di.farmOrderService]: asClass(FarmOrderService).singleton(),
+    [di.liveStatusService]: asClass(LiveStatusService).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

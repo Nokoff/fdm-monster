@@ -8,6 +8,7 @@ import { validateInput } from "@/handlers/validators";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FarmCostingService } from "@/services/farm/farm-costing.service";
 import { calculateCost } from "@/services/farm/cost-calculator";
+import { LiveStatusService } from "@/services/farm/live-status.service";
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
@@ -52,7 +53,25 @@ export class FarmController {
   constructor(
     private readonly farmDispatchService: FarmDispatchService,
     private readonly farmCostingService: FarmCostingService,
+    private readonly liveStatusService: LiveStatusService,
   ) {}
+
+  // ---- live dashboard ---------------------------------------------------------------------------
+
+  @GET()
+  @route("/live")
+  async live(_req: Request, res: Response) {
+    res.send(await this.liveStatusService.listLive());
+  }
+
+  @GET()
+  @route("/live/:id/thumbnail")
+  async liveThumbnail(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const { contentType, body } = await this.liveStatusService.thumbnail(id);
+    res.set({ "Content-Type": contentType, "Cache-Control": "private, max-age=60" });
+    res.send(body);
+  }
 
   // ---- costing ----------------------------------------------------------------------------------
 

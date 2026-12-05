@@ -1,0 +1,219 @@
+/**
+ * Farm fork: turns printer-native status (Moonraker objects, Bambu MQTT state) into one shape for the
+ * Live dashboard. Pure functions so they can be unit tested without printers.
+ */
+
+export type LiveState = "printing" | "paused" | "idle" | "complete" | "cancelled" | "error" | "offline" | "unknown";
+
+export interface LiveTemperature {
+  name: string;
+  current: number | null;
+  target: number | null;
+}
+
+export interface LiveFilamentSlot {
+  /** e.g. "T1", "AMS 1·2", "External" */
+  label: string;
+  /** "#RRGGBB" or null when unknown/empty */
+  color: string | null;
+  type: string | null;
+  name: string | null;
+  loaded: boolean;
+  active: boolean;
+  /** 0-100 when the printer reports it (Bambu AMS with RFID spools) */
+  remainingPercent: number | null;
+}
+
+export interface LiveJob {
+  state: LiveState;
+  stateText: string | null;
+  fileName: string | null;
+  progress: number | null;
+  elapsedSeconds: number | null;
+  remainingSeconds: number | null;
+  layer: number | null;
+  totalLayers: number | null;
+  temperatures: LiveTemperature[];
+  filaments: LiveFilamentSlot[];
+  hasThumbnail: boolean;
+}
+
+const round1 = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? Math.round(n * 10) / 10 : null);
+
+/** "FEE5A5FF" / "fee5a5" / "#FEE5A5" → "#FEE5A5"; fully transparent or invalid → null */
+export function normalizeColor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const hex = value.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex)) return null;
+  if (hex.length === 8 && hex.slice(6, 8) === "00") return null;
+  return "#" + hex.slice(0, 6).toUpperCase();
+}
+
+const KLIPPER_STATES: Record<string, LiveState> = {
+  printing: "printing",
+  paused: "paused",
+  standby: "idle",
+  complete: "complete",
+  cancelled: "cancelled",
+  error: "error",
+};
+
+export interface MoonrakerFileMeta {
+  estimated_time?: number;
+  thumbnails?: { relative_path: string; width: number }[];
+  layer_count?: number;
+}
+
+/** Moonraker / Klipper (incl. Snapmaker U1 with its print_task_config object). */
+export function mapMoonrakerStatus(status: Record<string, any>, meta?: MoonrakerFileMeta | null): LiveJob {
+  const ps = status.print_stats ?? {};
+  const state = KLIPPER_STATES[ps.state] ?? "unknown";
+  const active = state === "printing" || state === "paused";
+  const progressRaw = status.virtual_sdcard?.progress ?? status.display_status?.progress ?? null;
+  const progress = active && typeof progressRaw === "number" ? Math.round(progressRaw * 1000) / 10 : null;
+  const elapsed = active && typeof ps.print_duration === "number" ? Math.round(ps.print_duration) : null;
+
+  let remaining: number | null = null;
+  if (active && progressRaw > 0) {
+    if (meta?.estimated_time) remaining = Math.max(0, Math.round(meta.estimated_time * (1 - progressRaw)));
+    else if (elapsed) remaining = Math.max(0, Math.round(elapsed / progressRaw - elapsed));
+  }
+
+  const extruderKeys = Object.keys(status)
+    .filter((k) => /^extruder\d*$/.test(k))
+    .sort((a, b) => Number(a.slice(8) || 0) - Number(b.slice(8) || 0));
+  const temperatures: LiveTemperature[] = [];
+  if (status.heater_bed) {
+    temperatures.push({
+      name: "Bed",
+      current: round1(status.heater_bed.temperature),
+      target: round1(status.heater_bed.target),
+    });
+  }
+  extruderKeys.forEach((k, i) =>
+    temperatures.push({
+      name: extruderKeys.length > 1 ? `T${i}` : "Nozzle",
+      current: round1(status[k]?.temperature),
+      target: round1(status[k]?.target),
+    }),
+  );
+
+  const activeTool =
+    typeof status.toolhead?.extruder === "string" ? Number(status.toolhead.extruder.slice(8) || 0) : null;
+  const ptc = status.print_task_config;
+  const filaments: LiveFilamentSlot[] = [];
+  if (ptc && Array.isArray(ptc.filament_color_rgba)) {
+    ptc.filament_color_rgba.forEach((rgba: string, i: number) => {
+      const loaded = ptc.filament_exist?.[i] !== false;
+      const type = ptc.filament_type?.[i] || null;
+      const sub = ptc.filament_sub_type?.[i] || "";
+      const vendor = ptc.filament_vendor?.[i] || "";
+      filaments.push({
+        label: `T${i}`,
+        color: loaded ? normalizeColor(rgba) : null,
+        type,
+        name: [vendor, type, sub].filter(Boolean).join(" ") || null,
+        loaded,
+        active: active && activeTool === i,
+        remainingPercent: null,
+      });
+    });
+  }
+
+  return {
+    state,
+    stateText: ps.message || null,
+    fileName: active || state === "complete" ? ps.filename || null : null,
+    progress,
+    elapsedSeconds: elapsed,
+    remainingSeconds: remaining,
+    layer: ps.info?.current_layer ?? null,
+    totalLayers: ps.info?.total_layer ?? meta?.layer_count ?? null,
+    temperatures,
+    filaments,
+    hasThumbnail: !!meta?.thumbnails?.length && (active || state === "complete"),
+  };
+}
+
+const BAMBU_STATES: Record<string, LiveState> = {
+  RUNNING: "printing",
+  PREPARE: "printing",
+  SLICING: "printing",
+  PAUSE: "paused",
+  IDLE: "idle",
+  FINISH: "complete",
+  FAILED: "error",
+};
+
+/** Bambu Lab LAN MQTT `print` payload (merged pushall state). */
+export function mapBambuState(p: Record<string, any> | null | undefined): LiveJob {
+  if (!p) {
+    return {
+      state: "offline",
+      stateText: null,
+      fileName: null,
+      progress: null,
+      elapsedSeconds: null,
+      remainingSeconds: null,
+      layer: null,
+      totalLayers: null,
+      temperatures: [],
+      filaments: [],
+      hasThumbnail: false,
+    };
+  }
+  const state = BAMBU_STATES[p.gcode_state] ?? "unknown";
+  const active = state === "printing" || state === "paused";
+  const temperatures: LiveTemperature[] = [
+    { name: "Bed", current: round1(p.bed_temper), target: round1(p.bed_target_temper) },
+    { name: "Nozzle", current: round1(p.nozzle_temper), target: round1(p.nozzle_target_temper) },
+  ];
+  if (typeof p.chamber_temper === "number")
+    temperatures.push({ name: "Chamber", current: round1(p.chamber_temper), target: null });
+
+  const trayNow = p.ams?.tray_now !== undefined ? Number(p.ams.tray_now) : null; // 0-15 AMS, 254 external, 255 none
+  const filaments: LiveFilamentSlot[] = [];
+  for (const unit of p.ams?.ams ?? []) {
+    const unitId = Number(unit.id);
+    for (const tray of unit.tray ?? []) {
+      const trayId = Number(tray.id);
+      const loaded = !!tray.tray_type;
+      filaments.push({
+        label: `AMS ${unitId + 1}·${trayId + 1}`,
+        color: loaded ? normalizeColor(tray.tray_color) : null,
+        type: tray.tray_type || null,
+        name: tray.tray_sub_brands || tray.tray_type || null,
+        loaded,
+        active: active && trayNow === unitId * 4 + trayId,
+        remainingPercent: loaded && typeof tray.remain === "number" && tray.remain >= 0 ? tray.remain : null,
+      });
+    }
+  }
+  if (p.vt_tray && (p.vt_tray.tray_type || !filaments.length)) {
+    const loaded = !!p.vt_tray.tray_type;
+    filaments.push({
+      label: "External",
+      color: loaded ? normalizeColor(p.vt_tray.tray_color) : null,
+      type: p.vt_tray.tray_type || null,
+      name: p.vt_tray.tray_sub_brands || p.vt_tray.tray_type || null,
+      loaded,
+      active: active && (trayNow === 254 || (!p.ams?.ams?.length && loaded)),
+      remainingPercent: null,
+    });
+  }
+
+  const remaining = active && typeof p.mc_remaining_time === "number" ? p.mc_remaining_time * 60 : null;
+  return {
+    state,
+    stateText: p.print_error ? `Error ${p.print_error}` : null,
+    fileName: active || state === "complete" ? p.subtask_name || p.gcode_file || null : null,
+    progress: active && typeof p.mc_percent === "number" ? p.mc_percent : null,
+    elapsedSeconds: null,
+    remainingSeconds: remaining,
+    layer: active ? (p.layer_num ?? null) : null,
+    totalLayers: active ? (p.total_layer_num ?? null) : null,
+    temperatures,
+    filaments,
+    hasThumbnail: false,
+  };
+}

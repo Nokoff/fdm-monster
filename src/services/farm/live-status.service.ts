@@ -1,0 +1,168 @@
+import type { Repository } from "typeorm";
+import { TypeormService } from "@/services/typeorm/typeorm.service";
+import { CameraStream } from "@/entities";
+import type { ILoggerFactory } from "@/handlers/logger-factory";
+import type { LoggerService } from "@/handlers/logger";
+import { PrinterCache } from "@/state/printer.cache";
+import { PrinterSocketStore } from "@/state/printer-socket.store";
+import { BambuType, MoonrakerType } from "@/services/printer-api.interface";
+import { NotFoundException } from "@/exceptions/runtime.exceptions";
+import { CameraSourceType } from "@/services/camera/camera-source.constants";
+import { type LiveJob, mapBambuState, mapMoonrakerStatus, type MoonrakerFileMeta } from "./live-status.mapper";
+
+export interface LivePrinterDto extends LiveJob {
+  printerId: number;
+  name: string;
+  printerType: number;
+  enabled: boolean;
+  online: boolean;
+  error: string | null;
+  camera: { id: number; sourceType: string; streamURL: string | null } | null;
+  updatedAt: string;
+}
+
+const MOONRAKER_OBJECTS = [
+  "print_stats",
+  "virtual_sdcard",
+  "display_status",
+  "toolhead=extruder",
+  "heater_bed=temperature,target",
+  "extruder=temperature,target",
+  "extruder1=temperature,target",
+  "extruder2=temperature,target",
+  "extruder3=temperature,target",
+  // Snapmaker U1: per-toolhead filament vendor/type/colour/presence
+  "print_task_config=filament_color_rgba,filament_type,filament_sub_type,filament_vendor,filament_exist",
+];
+
+/** Farm fork: one combined live view of every printer for the Live dashboard. */
+export class LiveStatusService {
+  private readonly logger: LoggerService;
+  private readonly cameraRepository: Repository<CameraStream>;
+  private readonly metaCache = new Map<string, { at: number; meta: MoonrakerFileMeta | null }>();
+  requestTimeoutMs = 4000;
+
+  constructor(
+    loggerFactory: ILoggerFactory,
+    typeormService: TypeormService,
+    private readonly printerCache: PrinterCache,
+    private readonly printerSocketStore: PrinterSocketStore,
+  ) {
+    this.logger = loggerFactory(LiveStatusService.name);
+    this.cameraRepository = typeormService.getDataSource().getRepository(CameraStream);
+  }
+
+  async listLive(): Promise<LivePrinterDto[]> {
+    const printers = await this.printerCache.listCachedPrinters(true);
+    const cameras = await this.cameraRepository.find();
+    const cameraByPrinter = new Map(cameras.filter((c) => c.printerId !== null).map((c) => [c.printerId!, c]));
+
+    return Promise.all(
+      printers.map(async (printer) => {
+        const camera = cameraByPrinter.get(printer.id);
+        const base = {
+          printerId: printer.id,
+          name: printer.name,
+          printerType: printer.printerType,
+          enabled: printer.enabled,
+          camera: camera
+            ? {
+                id: camera.id,
+                sourceType: camera.sourceType ?? CameraSourceType.Url,
+                streamURL: camera.sourceType === CameraSourceType.Url ? camera.streamURL : null,
+              }
+            : null,
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          const job = await this.jobFor(printer.id, printer.printerType, printer.enabled);
+          return { ...base, ...job, online: job.state !== "offline", error: null };
+        } catch (e) {
+          return {
+            ...base,
+            ...mapBambuState(null),
+            online: false,
+            error: (e as Error).message,
+          };
+        }
+      }),
+    );
+  }
+
+  /** Streams the largest slicer thumbnail of the file a Moonraker printer is printing. */
+  async thumbnail(printerId: number): Promise<{ contentType: string; body: Buffer }> {
+    const printer = await this.printerCache.getCachedPrinterOrThrowAsync(printerId);
+    if (printer.printerType !== MoonrakerType)
+      throw new NotFoundException("Thumbnails are only available for Moonraker printers");
+    const login = await this.printerCache.getLoginDtoAsync(printerId);
+    const status = await this.moonrakerQuery(login.printerURL, login.apiKey, ["print_stats=filename"]);
+    const filename: string | undefined = status.print_stats?.filename;
+    if (!filename) throw new NotFoundException("Printer has no current file");
+    const meta = await this.moonrakerMeta(login.printerURL, login.apiKey, filename);
+    const thumb = [...(meta?.thumbnails ?? [])].sort((a, b) => b.width - a.width)[0];
+    if (!thumb) throw new NotFoundException("File has no thumbnail");
+    const dir = filename.includes("/") ? filename.slice(0, filename.lastIndexOf("/") + 1) : "";
+    const path = `${dir}${thumb.relative_path}`.split("/").map(encodeURIComponent).join("/");
+    const res = await fetch(`${this.base(login.printerURL)}/server/files/gcodes/${path}`, {
+      headers: this.headers(login.apiKey),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+    if (!res.ok) throw new NotFoundException(`Thumbnail request failed (HTTP ${res.status})`);
+    return { contentType: res.headers.get("content-type") ?? "image/png", body: Buffer.from(await res.arrayBuffer()) };
+  }
+
+  private async jobFor(printerId: number, printerType: number, enabled: boolean): Promise<LiveJob> {
+    if (printerType === BambuType) {
+      const socket = this.printerSocketStore.getPrinterSocket(printerId) as any;
+      return mapBambuState(enabled && typeof socket?.getLastState === "function" ? socket.getLastState() : null);
+    }
+    if (printerType === MoonrakerType) {
+      const login = await this.printerCache.getLoginDtoAsync(printerId);
+      const status = await this.moonrakerQuery(login.printerURL, login.apiKey, MOONRAKER_OBJECTS);
+      const filename = status.print_stats?.filename;
+      const meta = filename ? await this.moonrakerMeta(login.printerURL, login.apiKey, filename) : null;
+      return mapMoonrakerStatus(status, meta);
+    }
+    // Other printer types: no farm-specific live data yet
+    return { ...mapBambuState(null), state: "unknown" };
+  }
+
+  private base(printerURL: string) {
+    return printerURL.trim().replace(/\/+$/, "");
+  }
+
+  private headers(apiKey?: string): Record<string, string> {
+    return apiKey ? { "X-Api-Key": apiKey } : {};
+  }
+
+  private async moonrakerQuery(printerURL: string, apiKey: string | undefined, objects: string[]) {
+    const query = objects.map((o) => o.split("=").map(encodeURIComponent).join("=")).join("&");
+    const res = await fetch(`${this.base(printerURL)}/printer/objects/query?${query}`, {
+      headers: this.headers(apiKey),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+    if (!res.ok) throw new Error(`Moonraker returned HTTP ${res.status}`);
+    return (await res.json()).result?.status ?? {};
+  }
+
+  private async moonrakerMeta(printerURL: string, apiKey: string | undefined, filename: string) {
+    const key = `${printerURL}|${filename}`;
+    const cached = this.metaCache.get(key);
+    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.meta;
+    let meta: MoonrakerFileMeta | null = null;
+    try {
+      const res = await fetch(
+        `${this.base(printerURL)}/server/files/metadata?filename=${encodeURIComponent(filename)}`,
+        {
+          headers: this.headers(apiKey),
+          signal: AbortSignal.timeout(this.requestTimeoutMs),
+        },
+      );
+      if (res.ok) meta = (await res.json()).result ?? null;
+    } catch (e) {
+      this.logger.debug(`No metadata for ${filename}: ${(e as Error).message}`);
+    }
+    this.metaCache.set(key, { at: Date.now(), meta });
+    return meta;
+  }
+}

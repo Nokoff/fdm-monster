@@ -1,0 +1,256 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { setupTestApp } from "../test-server";
+import { AppConstants } from "@/server.constants";
+import { MoonrakerType } from "@/services/printer-api.interface";
+import { mapBambuState, mapMoonrakerStatus, normalizeColor } from "@/services/farm/live-status.mapper";
+import type { Test } from "supertest";
+import type TestAgent from "supertest/lib/agent";
+
+// Captured from a real Snapmaker U1 while paused on a 4-colour print
+const u1Status = {
+  print_stats: {
+    state: "printing",
+    filename: "0042 - 1. Sandylicious_PLA_1d12h14m.gcode",
+    print_duration: 90840,
+    message: "",
+    info: { current_layer: 412, total_layer: 600 },
+  },
+  virtual_sdcard: { progress: 0.68 },
+  display_status: { progress: 0.68 },
+  toolhead: { extruder: "extruder2" },
+  heater_bed: { temperature: 65.04, target: 65 },
+  extruder: { temperature: 203.2, target: 210 },
+  extruder1: { temperature: 66, target: 65 },
+  extruder2: { temperature: 219.6, target: 220 },
+  extruder3: { temperature: 99, target: 65 },
+  print_task_config: {
+    filament_vendor: ["Generic", "Generic", "Generic", "Generic"],
+    filament_type: ["PLA", "PLA", "PLA", "PLA"],
+    filament_sub_type: ["", "", "", ""],
+    filament_color_rgba: ["FEE5A5FF", "6F4C2FFF", "000000FF", "FFFFFFFF"],
+    filament_exist: [true, true, true, false],
+  },
+};
+
+const p1sState = {
+  gcode_state: "RUNNING",
+  subtask_name: "Benchy",
+  gcode_file: "/data/Metadata/plate_1.gcode",
+  mc_percent: 42,
+  mc_remaining_time: 37,
+  layer_num: 80,
+  total_layer_num: 190,
+  bed_temper: 55.1,
+  bed_target_temper: 55,
+  nozzle_temper: 219.8,
+  nozzle_target_temper: 220,
+  ams: {
+    tray_now: "1",
+    ams: [
+      {
+        id: "0",
+        tray: [
+          { id: "0", tray_type: "PLA", tray_color: "FF0000FF", tray_sub_brands: "PLA Basic", remain: 80 },
+          { id: "1", tray_type: "PETG", tray_color: "00AE42FF", remain: -1 },
+          { id: "2" },
+          { id: "3", tray_type: "PLA", tray_color: "00000000" },
+        ],
+      },
+    ],
+  },
+  vt_tray: { tray_type: "", tray_color: "00000000" },
+};
+
+describe("live status mapping", () => {
+  it("normalizes colours", () => {
+    expect(normalizeColor("FEE5A5FF")).toBe("#FEE5A5");
+    expect(normalizeColor("#00ae42")).toBe("#00AE42");
+    expect(normalizeColor("00000000")).toBeNull();
+    expect(normalizeColor("nope")).toBeNull();
+  });
+
+  it("maps a Snapmaker U1 print with four toolheads", () => {
+    const live = mapMoonrakerStatus(u1Status, {
+      estimated_time: 130436,
+      thumbnails: [{ relative_path: ".thumbs/x.png", width: 300 }],
+    });
+    expect(live).toMatchObject({
+      state: "printing",
+      fileName: "0042 - 1. Sandylicious_PLA_1d12h14m.gcode",
+      progress: 68,
+      elapsedSeconds: 90840,
+      remainingSeconds: Math.round(130436 * 0.32),
+      layer: 412,
+      totalLayers: 600,
+      hasThumbnail: true,
+    });
+    expect(live.temperatures.map((t) => t.name)).toEqual(["Bed", "T0", "T1", "T2", "T3"]);
+    expect(live.filaments).toEqual([
+      {
+        label: "T0",
+        color: "#FEE5A5",
+        type: "PLA",
+        name: "Generic PLA",
+        loaded: true,
+        active: false,
+        remainingPercent: null,
+      },
+      {
+        label: "T1",
+        color: "#6F4C2F",
+        type: "PLA",
+        name: "Generic PLA",
+        loaded: true,
+        active: false,
+        remainingPercent: null,
+      },
+      {
+        label: "T2",
+        color: "#000000",
+        type: "PLA",
+        name: "Generic PLA",
+        loaded: true,
+        active: true,
+        remainingPercent: null,
+      },
+      {
+        label: "T3",
+        color: null,
+        type: "PLA",
+        name: "Generic PLA",
+        loaded: false,
+        active: false,
+        remainingPercent: null,
+      },
+    ]);
+  });
+
+  it("estimates remaining time from elapsed time without slicer metadata, and hides job fields when idle", () => {
+    expect(mapMoonrakerStatus(u1Status, null).remainingSeconds).toBe(Math.round(90840 / 0.68 - 90840));
+    const idle = mapMoonrakerStatus({ ...u1Status, print_stats: { state: "standby", filename: "" } });
+    expect(idle).toMatchObject({ state: "idle", fileName: null, progress: null, remainingSeconds: null });
+    expect(idle.filaments.every((f) => !f.active)).toBe(true);
+  });
+
+  it("maps a Bambu P1S with AMS trays", () => {
+    const live = mapBambuState(p1sState);
+    expect(live).toMatchObject({
+      state: "printing",
+      fileName: "Benchy",
+      progress: 42,
+      remainingSeconds: 37 * 60,
+      layer: 80,
+      totalLayers: 190,
+    });
+    expect(live.filaments).toEqual([
+      {
+        label: "AMS 1·1",
+        color: "#FF0000",
+        type: "PLA",
+        name: "PLA Basic",
+        loaded: true,
+        active: false,
+        remainingPercent: 80,
+      },
+      {
+        label: "AMS 1·2",
+        color: "#00AE42",
+        type: "PETG",
+        name: "PETG",
+        loaded: true,
+        active: true,
+        remainingPercent: null,
+      },
+      { label: "AMS 1·3", color: null, type: null, name: null, loaded: false, active: false, remainingPercent: null },
+      { label: "AMS 1·4", color: null, type: "PLA", name: "PLA", loaded: true, active: false, remainingPercent: null },
+    ]);
+    expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE" }).state).toBe("paused");
+    expect(mapBambuState(null).state).toBe("offline");
+  });
+
+  it("shows the external spool when there is no AMS", () => {
+    const live = mapBambuState({ gcode_state: "IDLE", vt_tray: { tray_type: "PLA", tray_color: "FFFFFFFF" } });
+    expect(live.filaments).toEqual([
+      {
+        label: "External",
+        color: "#FFFFFF",
+        type: "PLA",
+        name: "PLA",
+        loaded: true,
+        active: false,
+        remainingPercent: null,
+      },
+    ]);
+  });
+});
+
+describe("GET /farm/live", () => {
+  let request: TestAgent<Test>;
+  let moonraker: http.Server;
+  let moonrakerUrl: string;
+
+  beforeAll(async () => {
+    ({ request } = await setupTestApp(true));
+    moonraker = http.createServer((req, res) => {
+      const url = new URL(req.url!, "http://x");
+      if (url.pathname === "/printer/objects/query") {
+        return res.end(JSON.stringify({ result: { status: u1Status } }));
+      }
+      if (url.pathname === "/server/files/metadata") {
+        return res.end(
+          JSON.stringify({
+            result: { estimated_time: 130436, thumbnails: [{ relative_path: ".thumbs/big.png", width: 300 }] },
+          }),
+        );
+      }
+      if (url.pathname === "/server/files/gcodes/.thumbs/big.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        return res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => moonraker.listen(0, "127.0.0.1", r));
+    moonrakerUrl = `http://127.0.0.1:${(moonraker.address() as AddressInfo).port}`;
+  });
+
+  afterAll(() => new Promise<void>((r) => moonraker.close(() => r())));
+
+  it("returns live status and the thumbnail for a Moonraker printer", async () => {
+    const created = await request.post(`${AppConstants.apiRoute}/printer`).query("forceSave=true").send({
+      printerURL: moonrakerUrl,
+      printerType: MoonrakerType,
+      apiKey: "",
+      enabled: false,
+      name: "U1 live",
+    });
+    expect(created.statusCode).toBe(200);
+
+    const live = (await request.get(`${AppConstants.apiRoute}/farm/live`).expect(200)).body;
+    const u1 = live.find((p: any) => p.printerId === created.body.id);
+    expect(u1).toMatchObject({
+      name: "U1 live",
+      online: true,
+      state: "printing",
+      progress: 68,
+      hasThumbnail: true,
+      camera: null,
+    });
+    expect(u1.filaments).toHaveLength(4);
+
+    const thumb = await request.get(`${AppConstants.apiRoute}/farm/live/${created.body.id}/thumbnail`).expect(200);
+    expect(thumb.headers["content-type"]).toBe("image/png");
+  });
+
+  it("reports unreachable printers as offline with an error", async () => {
+    const created = await request.post(`${AppConstants.apiRoute}/printer`).query("forceSave=true").send({
+      printerURL: "http://127.0.0.1:9",
+      printerType: MoonrakerType,
+      apiKey: "",
+      enabled: false,
+      name: "Unplugged",
+    });
+    const live = (await request.get(`${AppConstants.apiRoute}/farm/live`).expect(200)).body;
+    expect(live.find((p: any) => p.printerId === created.body.id)).toMatchObject({ online: false, state: "offline" });
+  });
+});
