@@ -56,6 +56,8 @@ export const DITokens = {
   cameraHubService: "cameraHubService",
   cameraTicketService: "cameraTicketService",
   notificationService: "notificationService",
+  farmDispatchService: "farmDispatchService",
+  farmDispatchTask: "farmDispatchTask",
   socketFactory: "socketFactory",
   printerApiFactory: "printerApiFactory",
   printerLogin: "printerLogin",

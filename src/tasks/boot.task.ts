@@ -19,6 +19,7 @@ import type { RoleName } from "@/constants/authorization.constants";
 import { PrintFileDownloaderService } from "@/services/print-file-downloader.service";
 import { FileStorageService } from "@/services/file-storage.service";
 import { NotificationService } from "@/services/notifications/notification.service";
+import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 
 export class BootTask implements TaskService {
   logger: LoggerService;
@@ -40,6 +41,7 @@ export class BootTask implements TaskService {
     private readonly fileStorageService: FileStorageService,
     // Farm fork: resolving the singleton subscribes it to print job events
     private readonly notificationService: NotificationService,
+    private readonly farmDispatchService: FarmDispatchService,
   ) {
     this.logger = loggerFactory(BootTask.name);
   }

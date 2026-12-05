@@ -28,5 +28,7 @@ export class ServerTasks {
     registerTask(DITokens.printerWebsocketRestoreTask, TaskPresets.PERIODIC, 15 * 1000, false),
     // Analyze pending print jobs every 30 seconds
     registerTask(DITokens.printJobAnalysisTask, TaskPresets.PERIODIC, 30 * 1000, false),
+    // Farm fork: send next jobs to ready printers with a cleared bed every 15 seconds
+    registerTask(DITokens.farmDispatchTask, TaskPresets.PERIODIC, 15 * 1000, false),
   ];
 }

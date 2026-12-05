@@ -85,7 +85,7 @@ export class PrintQueueService implements IPrintQueueService {
     );
   }
 
-  private isPrinterConnected(printerId: number): { connected: boolean; reason?: string } {
+  isPrinterConnected(printerId: number): { connected: boolean; reason?: string } {
     const socket = this.printerSocketStore.getPrinterSocket(printerId);
 
     if (!socket) {

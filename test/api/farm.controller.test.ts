@@ -1,0 +1,199 @@
+import { setupTestApp } from "../test-server";
+import { AppConstants } from "@/server.constants";
+import { DITokens } from "@/container.tokens";
+import { FarmController } from "@/controllers/farm.controller";
+import { BambuType } from "@/services/printer-api.interface";
+import { PrintJob } from "@/entities/print-job.entity";
+import { normalizePrinterModel, printerModelMatches } from "@/services/farm/printer-model.util";
+import type { PrintQueueService } from "@/services/print-queue.service";
+import type { PrinterCache } from "@/state/printer.cache";
+import type { TypeormService } from "@/services/typeorm/typeorm.service";
+import type EventEmitter2 from "eventemitter2";
+import type { Repository } from "typeorm";
+import type { Test } from "supertest";
+import type TestAgent from "supertest/lib/agent";
+
+const base = `${AppConstants.apiRoute}/farm`;
+let request: TestAgent<Test>;
+let jobs: Repository<PrintJob>;
+let printQueueService: PrintQueueService;
+let printerCache: PrinterCache;
+let eventEmitter: EventEmitter2;
+let submitSpy: ReturnType<typeof vi.spyOn>;
+
+beforeAll(async () => {
+  const app = await setupTestApp(true);
+  request = app.request;
+  jobs = (app.container.resolve(DITokens.typeormService) as TypeormService).getDataSource().getRepository(PrintJob);
+  printQueueService = app.container.resolve(DITokens.printQueueService);
+  printerCache = app.container.resolve(DITokens.printerCache);
+  eventEmitter = app.container.resolve(DITokens.eventEmitter2);
+  await app.container.resolve(DITokens.settingsStore).setExperimentalBambuSupport(true);
+});
+
+beforeEach(async () => {
+  await jobs.clear();
+  // Pretend every printer is online and enabled; capture submissions instead of uploading files
+  vi.spyOn(printQueueService, "isPrinterConnected").mockReturnValue({ connected: true });
+  const realGet = printerCache.getCachedPrinterOrThrowAsync.bind(printerCache);
+  vi.spyOn(printerCache, "getCachedPrinterOrThrowAsync").mockImplementation(async (id: number) => ({
+    ...(await realGet(id)),
+    enabled: true,
+  }));
+  submitSpy = vi.spyOn(printQueueService, "submitToPrinter").mockImplementation(async (printerId, jobId) => {
+    await jobs.update({ id: jobId }, { status: "PRINTING", printerId, queuePosition: null });
+  });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+async function createPrinter(name: string) {
+  const res = await request.post(`${AppConstants.apiRoute}/printer`).query("forceSave=true").send({
+    printerURL: "http://192.168.1.50",
+    printerType: BambuType,
+    username: "01P00A000000001",
+    password: "12345678",
+    enabled: false,
+    name,
+  });
+  expect(res.statusCode).toBe(200);
+  return res.body.id as number;
+}
+
+async function addJob(fields: Partial<PrintJob>) {
+  return jobs.save(
+    jobs.create({
+      fileName: "part.gcode.3mf",
+      status: "QUEUED",
+      analysisState: "ANALYZED",
+      fileStorageId: "file-" + Math.random().toString(36).slice(2),
+      printerId: null,
+      queuePosition: 0,
+      ...fields,
+    } as Partial<PrintJob>),
+  );
+}
+
+async function readyPrinter(printerId: number, model = "P1S") {
+  await request.put(`${base}/printers/${printerId}`).send({ autoDispatch: true, printerModel: model }).expect(200);
+  await request.post(`${base}/printers/${printerId}/bed-clear`).send({ clear: true }).expect(200);
+}
+
+describe("printer model matching", () => {
+  it("normalizes vendor names and nozzle suffixes", () => {
+    expect(normalizePrinterModel("Bambu Lab P1S")).toBe("bambulabp1s");
+    expect(normalizePrinterModel("Snapmaker U1 (0.4 nozzle)")).toBe("snapmakeru1");
+  });
+
+  it("matches the same model with or without vendor prefix, never across models", () => {
+    expect(printerModelMatches("Bambu Lab P1S", "P1S")).toBe(true);
+    expect(printerModelMatches("Snapmaker U1 (0.4 nozzle)", "Snapmaker U1")).toBe(true);
+    expect(printerModelMatches("Bambu Lab P1P", "P1S")).toBe(false);
+    expect(printerModelMatches("Bambu Lab X1 Carbon", "P1S")).toBe(false);
+    expect(printerModelMatches(null, "P1S")).toBe(false);
+    expect(printerModelMatches("Bambu Lab P1S", "")).toBe(false);
+  });
+});
+
+describe(FarmController.name, () => {
+  it("lists printers with the reason they are not ready", async () => {
+    const id = await createPrinter("Farm list printer");
+    const res = await request.get(`${base}/printers`).expect(200);
+    const printer = res.body.find((p: any) => p.printerId === id);
+    expect(printer).toMatchObject({ bedClear: false, autoDispatch: false, blockedReason: "Auto-dispatch is off" });
+  });
+
+  it("dispatches the oldest matching pool job to a ready printer, then waits for the bed", async () => {
+    const id = await createPrinter("P1S dispatch");
+    await readyPrinter(id, "P1S");
+    await addJob({
+      fileName: "x1c.gcode.3mf",
+      queuePosition: 0,
+      metadata: { printerModel: "Bambu Lab X1 Carbon" } as any,
+    });
+    const p1s = await addJob({
+      fileName: "p1s.gcode.3mf",
+      queuePosition: 1,
+      metadata: { printerModel: "Bambu Lab P1S" } as any,
+    });
+    await addJob({ fileName: "unknown.gcode", queuePosition: 2, metadata: {} as any });
+
+    const res = await request.post(`${base}/dispatch`).expect(200);
+    expect(res.body).toEqual([{ printerId: id, jobId: p1s.id, fileName: "p1s.gcode.3mf", source: "farm-pool" }]);
+    expect(submitSpy).toHaveBeenCalledWith(id, p1s.id);
+    expect((await jobs.findOneBy({ id: p1s.id }))!.printerId).toBe(id);
+
+    const status = (await request.get(`${base}/printers`)).body.find((p: any) => p.printerId === id);
+    expect(status.bedClear).toBe(false);
+    expect(status.bedStateReason).toBe(`Dispatched job ${p1s.id}`);
+
+    // The printer is busy and the bed is used: nothing else goes out
+    expect((await request.post(`${base}/dispatch`)).body).toEqual([]);
+    const pool = (await request.get(`${base}/pool`)).body;
+    expect(pool.map((j: any) => j.fileName)).toEqual(["x1c.gcode.3mf", "unknown.gcode"]);
+  });
+
+  it("prefers the printer's own queue over the farm pool", async () => {
+    const id = await createPrinter("Own queue first");
+    await readyPrinter(id);
+    await addJob({ fileName: "pool.gcode.3mf", metadata: { printerModel: "Bambu Lab P1S" } as any });
+    const own = await addJob({ fileName: "mine.gcode.3mf", printerId: id, queuePosition: 0 });
+    const res = await request.post(`${base}/dispatch`).expect(200);
+    expect(res.body).toEqual([{ printerId: id, jobId: own.id, fileName: "mine.gcode.3mf", source: "printer-queue" }]);
+  });
+
+  it("does not dispatch without a cleared bed or with auto-dispatch off", async () => {
+    const id = await createPrinter("Not ready");
+    await addJob({ metadata: { printerModel: "Bambu Lab P1S" } as any });
+    await request.put(`${base}/printers/${id}`).send({ autoDispatch: true, printerModel: "P1S" }).expect(200);
+    expect((await request.post(`${base}/dispatch`)).body).toEqual([]);
+
+    await request.post(`${base}/printers/${id}/bed-clear`).send({ clear: true }).expect(200);
+    await request.put(`${base}/printers/${id}`).send({ autoDispatch: false }).expect(200);
+    expect((await request.post(`${base}/dispatch`)).body).toEqual([]);
+    expect(submitSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch to a disconnected printer", async () => {
+    const id = await createPrinter("Offline");
+    await readyPrinter(id);
+    await addJob({ metadata: { printerModel: "Bambu Lab P1S" } as any });
+    vi.spyOn(printQueueService, "isPrinterConnected").mockReturnValue({ connected: false, reason: "offline" });
+    expect((await request.post(`${base}/dispatch`)).body).toEqual([]);
+  });
+
+  it("refuses to mark the bed clear while printing, and resets it when a print ends", async () => {
+    const id = await createPrinter("Busy printer");
+    await addJob({ printerId: id, status: "PRINTING", queuePosition: null });
+    const res = await request.post(`${base}/printers/${id}/bed-clear`).send({ clear: true });
+    expect(res.statusCode).toBe(400);
+
+    await jobs.clear();
+    await request.post(`${base}/printers/${id}/bed-clear`).send({ clear: true }).expect(200);
+    eventEmitter.emit("printJob.completed", { printerId: id, jobId: 1, fileName: "a", actualTimeSeconds: 1 });
+    await vi.waitFor(async () => {
+      const status = (await request.get(`${base}/printers`)).body.find((p: any) => p.printerId === id);
+      expect(status).toMatchObject({ bedClear: false, bedStateReason: "Print finished" });
+    });
+  });
+
+  it("moves jobs into and out of the pool, and reorders it", async () => {
+    const id = await createPrinter("Pool moves");
+    const a = await addJob({ fileName: "a.gcode", printerId: id, status: "PENDING", queuePosition: null });
+    const b = await addJob({ fileName: "b.gcode", queuePosition: 0 });
+    await request.post(`${base}/pool/${a.id}`).expect(200);
+    let pool = (await request.get(`${base}/pool`)).body;
+    expect(pool.map((j: any) => j.fileName)).toEqual(["b.gcode", "a.gcode"]);
+
+    await request
+      .post(`${base}/pool/reorder`)
+      .send({ jobIds: [a.id, b.id] })
+      .expect(200);
+    pool = (await request.get(`${base}/pool`)).body;
+    expect(pool.map((j: any) => j.fileName)).toEqual(["a.gcode", "b.gcode"]);
+
+    await request.delete(`${base}/pool/${b.id}`).expect(204);
+    expect((await jobs.findOneBy({ id: b.id }))!.status).toBe("PENDING");
+    expect((await request.get(`${base}/pool`)).body).toHaveLength(1);
+  });
+});

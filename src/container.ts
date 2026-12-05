@@ -42,6 +42,8 @@ import { CameraStreamService } from "./services/orm/camera-stream.service";
 import { CameraHubService } from "./services/camera/camera-hub.service";
 import { CameraTicketService } from "./services/camera/camera-ticket.service";
 import { NotificationService } from "./services/notifications/notification.service";
+import { FarmDispatchService } from "./services/farm/farm-dispatch.service";
+import { FarmDispatchTask } from "./tasks/farm-dispatch.task";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -102,6 +104,8 @@ export function configureContainer() {
     [di.cameraHubService]: asClass(CameraHubService).singleton(),
     [di.cameraTicketService]: asClass(CameraTicketService).singleton(),
     [di.notificationService]: asClass(NotificationService).singleton(),
+    [di.farmDispatchService]: asClass(FarmDispatchService).singleton(),
+    [di.farmDispatchTask]: asClass(FarmDispatchTask).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),
