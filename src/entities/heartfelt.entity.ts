@@ -1,0 +1,195 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  JoinColumn,
+  ManyToOne,
+  OneToMany,
+  PrimaryColumn,
+  type Relation,
+  UpdateDateColumn,
+} from "typeorm";
+
+/** Signed print file as listed by the website (units[].print_file). */
+export interface HeartfeltPrintFile {
+  url: string;
+  name: string;
+  version: number;
+  approved: boolean;
+  size_bytes?: number | null;
+  sha256?: string | null;
+  kind?: "sliced" | "project" | string | null;
+  printer_model?: string | null;
+}
+
+/** A filament the downloaded print file uses, read from the file itself. */
+export interface HeartfeltFilament {
+  slot: number;
+  color: string | null;
+  type: string | null;
+  grams: number | null;
+}
+
+/** Farm fork: a paid order pulled from the Heartfelt Creations website (Phase 1 pull API). */
+@Entity()
+export class HeartfeltOrder {
+  /** The website's order id, e.g. hc_0040 */
+  @PrimaryColumn({ type: "varchar" })
+  id: string;
+
+  /** Order number as shown to the customer and in file labels, e.g. 0040 */
+  @Column({ type: "varchar" })
+  number: string;
+
+  @Column({ type: "integer" })
+  version: number;
+
+  /** paid | cancelled */
+  @Column({ type: "varchar" })
+  status: string;
+
+  @Column({ type: "varchar" })
+  customerName: string;
+
+  @Column({ type: "varchar", nullable: true })
+  paidAt: string | null;
+
+  @Column({ type: "varchar", nullable: true })
+  shipBy: string | null;
+
+  @Column({ type: "varchar", nullable: true })
+  priority: string | null;
+
+  @Column({ type: "text", nullable: true })
+  notes: string | null;
+
+  /** The website's updated_at for this version */
+  @Column({ type: "varchar", nullable: true })
+  remoteUpdatedAt: string | null;
+
+  /** The order object as last received (signed links included) */
+  @Column({ type: "json", nullable: false, default: "{}" })
+  payload: Record<string, any>;
+
+  @OneToMany(() => HeartfeltUnit, (unit) => unit.order, { cascade: true })
+  units: Relation<HeartfeltUnit>[];
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
+/** One physical piece of a website order, identified by its stable unit reference (ORD-0040-1). */
+@Entity()
+export class HeartfeltUnit {
+  @PrimaryColumn({ type: "varchar" })
+  ref: string;
+
+  @Column({ type: "varchar" })
+  orderId: string;
+
+  @ManyToOne(() => HeartfeltOrder, (order) => order.units, { onDelete: "CASCADE" })
+  @JoinColumn({ name: "orderId" })
+  order?: Relation<HeartfeltOrder>;
+
+  @Column({ type: "varchar" })
+  lineId: string;
+
+  @Column({ type: "varchar", nullable: true })
+  sku: string | null;
+
+  @Column({ type: "varchar", nullable: true })
+  itemName: string | null;
+
+  @Column({ type: "integer", nullable: true })
+  colourCount: number | null;
+
+  /** Place in line order; matches the production file labels ("0040 - 3. …"). Can shift after amendments. */
+  @Column({ type: "integer", nullable: true })
+  labelSeq: number | null;
+
+  @Column({ type: "varchar" })
+  fileBase: string;
+
+  @Column({ type: "varchar" })
+  stage: string;
+
+  @Column({ type: "json", nullable: true })
+  personalisation: Record<string, unknown> | null;
+
+  /** The unit is no longer in the order (amended away) */
+  @Column({ type: "boolean", default: false })
+  removed: boolean;
+
+  @Column({ type: "json", nullable: true })
+  printFile: HeartfeltPrintFile | null;
+
+  /** Farm file storage id of the downloaded print file */
+  @Column({ type: "varchar", nullable: true })
+  fileStorageId: string | null;
+
+  /** print_file.version that fileStorageId holds */
+  @Column({ type: "integer", nullable: true })
+  fileVersion: number | null;
+
+  @Column({ type: "text", nullable: true })
+  fileError: string | null;
+
+  @Column({ type: "json", nullable: false, default: "[]" })
+  filaments: HeartfeltFilament[];
+
+  /** Printer the file was sliced for (print_file.printer_model or the file's own metadata) */
+  @Column({ type: "varchar", nullable: true })
+  printerModel: string | null;
+
+  /** Farm pool job created when the operator queued the unit */
+  @Column({ type: "integer", nullable: true })
+  jobId: number | null;
+
+  /** printing | printed | failed, worked out from the printers' current file names */
+  @Column({ type: "varchar", nullable: true })
+  printStatus: string | null;
+
+  @Column({ type: "integer", nullable: true })
+  printerId: number | null;
+
+  @Column({ type: "varchar", nullable: true })
+  printedFileName: string | null;
+
+  @Column({ type: "datetime", nullable: true })
+  printedAt: Date | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
+/** Single-row poll state for the website integration. */
+@Entity()
+export class HeartfeltSyncState {
+  @PrimaryColumn({ type: "integer" })
+  id: number;
+
+  /** The last reply's `at`, passed as the next updated_since */
+  @Column({ type: "varchar", nullable: true })
+  cursor: string | null;
+
+  @Column({ type: "datetime", nullable: true })
+  lastPollAt: Date | null;
+
+  @Column({ type: "datetime", nullable: true })
+  lastSuccessAt: Date | null;
+
+  @Column({ type: "text", nullable: true })
+  lastError: string | null;
+
+  @Column({ type: "json", nullable: false, default: "[]" })
+  palette: { name: string; hex: string; material: string; brand?: string | null }[];
+
+  @Column({ type: "datetime", nullable: true })
+  paletteAt: Date | null;
+}

@@ -13,6 +13,7 @@ describe("load-controllers test", () => {
       "/src/controllers/file-storage.controller.ts",
       "/src/controllers/first-time-setup.controller.ts",
       "/src/controllers/floor.controller.ts",
+      "/src/controllers/heartfelt.controller.ts",
       "/src/controllers/metrics.controller.ts",
       "/src/controllers/notification.controller.ts",
       "/src/controllers/print-job.controller.ts",

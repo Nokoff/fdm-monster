@@ -8,6 +8,7 @@ import { PrinterSocketStore } from "@/state/printer-socket.store";
 import { BambuType, MoonrakerType } from "@/services/printer-api.interface";
 import { NotFoundException } from "@/exceptions/runtime.exceptions";
 import { CameraSourceType } from "@/services/camera/camera-source.constants";
+import { type FileOrderMatch, HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { type LiveJob, mapBambuState, mapMoonrakerStatus, type MoonrakerFileMeta } from "./live-status.mapper";
 
 export interface LivePrinterDto extends LiveJob {
@@ -18,6 +19,8 @@ export interface LivePrinterDto extends LiveJob {
   online: boolean;
   error: string | null;
   camera: { id: number; sourceType: string; streamURL: string | null } | null;
+  /** Website order and units the current file belongs to (from its name) */
+  order: FileOrderMatch | null;
   updatedAt: string;
 }
 
@@ -47,6 +50,7 @@ export class LiveStatusService {
     typeormService: TypeormService,
     private readonly printerCache: PrinterCache,
     private readonly printerSocketStore: PrinterSocketStore,
+    private readonly heartfeltSyncService: HeartfeltSyncService,
   ) {
     this.logger = loggerFactory(LiveStatusService.name);
     this.cameraRepository = typeormService.getDataSource().getRepository(CameraStream);
@@ -76,11 +80,13 @@ export class LiveStatusService {
         };
         try {
           const job = await this.jobFor(printer.id, printer.printerType, printer.enabled);
-          return { ...base, ...job, online: job.state !== "offline", error: null };
+          const order = await this.heartfeltSyncService.describeFile(job.fileName).catch(() => null);
+          return { ...base, ...job, order, online: job.state !== "offline", error: null };
         } catch (e) {
           return {
             ...base,
             ...mapBambuState(null),
+            order: null,
             online: false,
             error: (e as Error).message,
           };

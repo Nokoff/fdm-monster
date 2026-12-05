@@ -47,6 +47,9 @@ import { FarmDispatchTask } from "./tasks/farm-dispatch.task";
 import { FarmCostingService } from "./services/farm/farm-costing.service";
 import { FarmOrderService } from "./services/farm/farm-order.service";
 import { LiveStatusService } from "./services/farm/live-status.service";
+import { HeartfeltClient } from "./services/heartfelt/heartfelt.client";
+import { HeartfeltSyncService } from "./services/heartfelt/heartfelt-sync.service";
+import { HeartfeltSyncTask } from "./tasks/heartfelt-sync.task";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -112,6 +115,9 @@ export function configureContainer() {
     [di.farmCostingService]: asClass(FarmCostingService).singleton(),
     [di.farmOrderService]: asClass(FarmOrderService).singleton(),
     [di.liveStatusService]: asClass(LiveStatusService).singleton(),
+    [di.heartfeltClient]: asClass(HeartfeltClient).singleton(),
+    [di.heartfeltSyncService]: asClass(HeartfeltSyncService).singleton(),
+    [di.heartfeltSyncTask]: asClass(HeartfeltSyncTask).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

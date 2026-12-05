@@ -30,5 +30,7 @@ export class ServerTasks {
     registerTask(DITokens.printJobAnalysisTask, TaskPresets.PERIODIC, 30 * 1000, false),
     // Farm fork: send next jobs to ready printers with a cleared bed every 15 seconds
     registerTask(DITokens.farmDispatchTask, TaskPresets.PERIODIC, 15 * 1000, false),
+    // Farm fork: website orders (polls every HEARTFELT_POLL_SECONDS) and unit print tracking every 20 seconds
+    registerTask(DITokens.heartfeltSyncTask, TaskPresets.PERIODIC, 20 * 1000, false),
   ];
 }
