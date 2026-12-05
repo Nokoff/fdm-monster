@@ -166,6 +166,11 @@ describe("live status mapping", () => {
       { label: "AMS 1·4", color: null, type: "PLA", name: "PLA", loaded: true, active: false, remainingPercent: null },
     ]);
     expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE" }).state).toBe("paused");
+    expect(mapBambuState({ ...p1sState, chamber_temper: 5 }).temperatures.map((t) => t.name)).toEqual([
+      "Bed",
+      "Nozzle",
+    ]);
+    expect(mapBambuState({ ...p1sState, chamber_temper: 38 }).temperatures.map((t) => t.name)).toContain("Chamber");
     expect(mapBambuState(null).state).toBe("offline");
   });
 

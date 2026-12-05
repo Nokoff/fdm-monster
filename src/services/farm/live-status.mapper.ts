@@ -168,8 +168,10 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
     { name: "Bed", current: round1(p.bed_temper), target: round1(p.bed_target_temper) },
     { name: "Nozzle", current: round1(p.nozzle_temper), target: round1(p.nozzle_target_temper) },
   ];
-  if (typeof p.chamber_temper === "number")
+  // P1/A1 have no chamber sensor but report a fixed placeholder (e.g. 5 °C); only show plausible readings
+  if (typeof p.chamber_temper === "number" && p.chamber_temper >= 10) {
     temperatures.push({ name: "Chamber", current: round1(p.chamber_temper), target: null });
+  }
 
   const trayNow = p.ams?.tray_now !== undefined ? Number(p.ams.tray_now) : null; // 0-15 AMS, 254 external, 255 none
   const filaments: LiveFilamentSlot[] = [];
