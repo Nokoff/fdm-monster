@@ -55,6 +55,7 @@ export const DITokens = {
   cameraStreamService: "cameraStreamService",
   cameraHubService: "cameraHubService",
   cameraTicketService: "cameraTicketService",
+  notificationService: "notificationService",
   socketFactory: "socketFactory",
   printerApiFactory: "printerApiFactory",
   printerLogin: "printerLogin",

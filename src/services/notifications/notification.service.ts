@@ -1,0 +1,266 @@
+import type { Repository } from "typeorm";
+import EventEmitter2 from "eventemitter2";
+import { TypeormService } from "@/services/typeorm/typeorm.service";
+import { NotificationChannel } from "@/entities/notification-channel.entity";
+import { CameraStream } from "@/entities";
+import { NotFoundException } from "@/exceptions/runtime.exceptions";
+import type { ILoggerFactory } from "@/handlers/logger-factory";
+import type { LoggerService } from "@/handlers/logger";
+import { PrinterCache } from "@/state/printer.cache";
+import { CameraHubService } from "@/services/camera/camera-hub.service";
+import { isProxiedSource } from "@/services/camera/camera-source.constants";
+import type {
+  PrintJobCancelledEvent,
+  PrintJobCompletedEvent,
+  PrintJobFailedEvent,
+  PrintJobStartedEvent,
+} from "@/services/orm/print-job.service";
+import {
+  MASK_PREFIX,
+  NotificationEvent,
+  type NotificationChannelInput,
+  type NotificationEventKey,
+  secretConfigKeys,
+} from "./notification.constants";
+import { defaultSenders, type NotificationMessage, type NotificationSender } from "./notification-senders";
+
+export interface NotificationChannelDto {
+  id: number;
+  name: string;
+  type: string;
+  enabled: boolean;
+  config: Record<string, string>;
+  events: string[];
+  attachSnapshot: boolean;
+  createdAt: Date;
+}
+
+export interface DeliveryResult {
+  channelId: number;
+  ok: boolean;
+  error?: string;
+}
+
+function formatDuration(seconds?: number): string | null {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+
+/**
+ * Farm fork: stores notification channels and turns print job lifecycle events (emitted for every
+ * printer type by PrintJobService) into Telegram / ntfy / webhook messages, with a camera snapshot
+ * from the printer's proxied camera when available.
+ */
+export class NotificationService {
+  private readonly logger: LoggerService;
+  private readonly repository: Repository<NotificationChannel>;
+  private readonly cameraRepository: Repository<CameraStream>;
+  senders: Record<string, NotificationSender> = defaultSenders;
+  snapshotTimeoutMs = 8000;
+
+  constructor(
+    loggerFactory: ILoggerFactory,
+    typeormService: TypeormService,
+    eventEmitter2: EventEmitter2,
+    private readonly printerCache: PrinterCache,
+    private readonly cameraHubService: CameraHubService,
+  ) {
+    this.logger = loggerFactory(NotificationService.name);
+    this.repository = typeormService.getDataSource().getRepository(NotificationChannel);
+    this.cameraRepository = typeormService.getDataSource().getRepository(CameraStream);
+
+    eventEmitter2.on("printJob.started", (e: PrintJobStartedEvent) =>
+      this.dispatchSafe(NotificationEvent.PrintStarted, e.printerId, { jobId: e.jobId, fileName: e.fileName }),
+    );
+    eventEmitter2.on("printJob.completed", (e: PrintJobCompletedEvent) =>
+      this.dispatchSafe(NotificationEvent.PrintCompleted, e.printerId, {
+        jobId: e.jobId,
+        fileName: e.fileName,
+        durationSeconds: e.actualTimeSeconds,
+      }),
+    );
+    eventEmitter2.on("printJob.failed", (e: PrintJobFailedEvent) =>
+      this.dispatchSafe(NotificationEvent.PrintFailed, e.printerId, {
+        jobId: e.jobId,
+        fileName: e.fileName,
+        reason: e.reason,
+      }),
+    );
+    eventEmitter2.on("printJob.cancelled", (e: PrintJobCancelledEvent) =>
+      this.dispatchSafe(NotificationEvent.PrintCancelled, e.printerId, { jobId: e.jobId, fileName: e.fileName }),
+    );
+  }
+
+  // ---- CRUD -------------------------------------------------------------------------------------
+
+  async list(): Promise<NotificationChannel[]> {
+    return this.repository.find({ order: { id: "ASC" } });
+  }
+
+  async get(id: number): Promise<NotificationChannel> {
+    const channel = await this.repository.findOneBy({ id });
+    if (!channel) throw new NotFoundException(`Notification channel ${id} not found`);
+    return channel;
+  }
+
+  async create(input: NotificationChannelInput): Promise<NotificationChannel> {
+    const entity = this.repository.create({ ...input, config: this.cleanConfig(input.config) });
+    return this.repository.save(entity);
+  }
+
+  async update(id: number, input: NotificationChannelInput): Promise<NotificationChannel> {
+    const existing = await this.get(id);
+    const config = this.cleanConfig(input.config);
+    // A masked secret coming back from the UI means "unchanged"
+    if (existing.type === input.type) {
+      for (const key of secretConfigKeys[input.type] ?? []) {
+        if (typeof config[key] === "string" && config[key].startsWith(MASK_PREFIX)) {
+          config[key] = existing.config?.[key] ?? "";
+        }
+      }
+    }
+    Object.assign(existing, { ...input, config });
+    return this.repository.save(existing);
+  }
+
+  async delete(id: number): Promise<void> {
+    await this.get(id);
+    await this.repository.delete(id);
+  }
+
+  toDto(channel: NotificationChannel): NotificationChannelDto {
+    const config = { ...channel.config };
+    for (const key of secretConfigKeys[channel.type] ?? []) {
+      const value = config[key];
+      if (value) config[key] = MASK_PREFIX + value.slice(-4);
+    }
+    return {
+      id: channel.id,
+      name: channel.name,
+      type: channel.type,
+      enabled: channel.enabled,
+      config,
+      events: channel.events ?? [],
+      attachSnapshot: channel.attachSnapshot,
+      createdAt: channel.createdAt,
+    };
+  }
+
+  // ---- Delivery ---------------------------------------------------------------------------------
+
+  async sendTest(id: number): Promise<DeliveryResult> {
+    const channel = await this.get(id);
+    const message: NotificationMessage = {
+      event: "test",
+      title: "Printfarm test notification",
+      body: `Channel "${channel.name}" is set up correctly.`,
+      tags: ["white_check_mark"],
+    };
+    if (channel.attachSnapshot) {
+      message.image = await this.anySnapshot();
+    }
+    return this.deliver(channel, message);
+  }
+
+  async dispatch(
+    event: NotificationEventKey,
+    printerId: number,
+    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string },
+  ): Promise<DeliveryResult[]> {
+    const channels = (await this.repository.findBy({ enabled: true })).filter((c) => (c.events ?? []).includes(event));
+    if (!channels.length) return [];
+
+    const printerName = await this.printerCache.getNameAsync(printerId).catch(() => `Printer ${printerId}`);
+    const message = this.buildMessage(event, printerId, printerName, details);
+    const wantsSnapshot = channels.some((c) => c.attachSnapshot);
+    if (wantsSnapshot) {
+      message.image = await this.snapshotForPrinter(printerId);
+    }
+
+    return Promise.all(
+      channels.map((c) => this.deliver(c, c.attachSnapshot ? message : { ...message, image: undefined })),
+    );
+  }
+
+  buildMessage(
+    event: NotificationEventKey,
+    printerId: number,
+    printerName: string,
+    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string },
+  ): NotificationMessage {
+    const file = details.fileName ? details.fileName.split("/").pop() : "unknown file";
+    const duration = formatDuration(details.durationSeconds);
+    const common = { event, printerId, printerName, jobId: details.jobId, fileName: details.fileName };
+    switch (event) {
+      case NotificationEvent.PrintStarted:
+        return { ...common, title: `▶️ ${printerName} started printing`, body: file!, tags: ["arrow_forward"] };
+      case NotificationEvent.PrintCompleted:
+        return {
+          ...common,
+          title: `✅ ${printerName} finished`,
+          body: `${file}${duration ? `\nPrint time: ${duration}` : ""}\nClear the bed to start the next job.`,
+          tags: ["white_check_mark"],
+        };
+      case NotificationEvent.PrintFailed:
+        return {
+          ...common,
+          title: `❌ ${printerName} print failed`,
+          body: `${file}\nReason: ${details.reason ?? "unknown"}`,
+          tags: ["x", "warning"],
+          urgent: true,
+        };
+      case NotificationEvent.PrintCancelled:
+        return { ...common, title: `⏹️ ${printerName} print cancelled`, body: file!, tags: ["stop_button"] };
+    }
+  }
+
+  private async deliver(channel: NotificationChannel, message: NotificationMessage): Promise<DeliveryResult> {
+    const sender = this.senders[channel.type];
+    if (!sender) return { channelId: channel.id, ok: false, error: `Unknown channel type ${channel.type}` };
+    try {
+      await sender.send(channel.config ?? {}, message);
+      return { channelId: channel.id, ok: true };
+    } catch (e) {
+      const error = (e as Error).message;
+      this.logger.warn(`Notification via ${channel.type} channel '${channel.name}' failed: ${error}`);
+      return { channelId: channel.id, ok: false, error };
+    }
+  }
+
+  private dispatchSafe(
+    event: NotificationEventKey,
+    printerId: number,
+    details: Parameters<NotificationService["dispatch"]>[2],
+  ) {
+    this.dispatch(event, printerId, details).catch((e) =>
+      this.logger.error(`Notification dispatch for ${event} failed: ${(e as Error).message}`),
+    );
+  }
+
+  private async snapshotForPrinter(printerId: number): Promise<Buffer | undefined> {
+    const camera = await this.cameraRepository.findOneBy({ printerId });
+    if (!camera || !isProxiedSource(camera.sourceType)) return undefined;
+    try {
+      return await this.cameraHubService.snapshot(camera.id, this.snapshotTimeoutMs);
+    } catch (e) {
+      this.logger.warn(`No snapshot for printer ${printerId}: ${(e as Error).message}`);
+      return undefined;
+    }
+  }
+
+  private async anySnapshot(): Promise<Buffer | undefined> {
+    const cameras = await this.cameraRepository.find();
+    const camera = cameras.find((c) => isProxiedSource(c.sourceType) && c.printerId !== null);
+    return camera ? this.snapshotForPrinter(camera.printerId!) : undefined;
+  }
+
+  private cleanConfig(config: Record<string, unknown>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(config ?? {})) {
+      if (v !== undefined && v !== null && v !== "") out[k] = String(v);
+    }
+    return out;
+  }
+}

@@ -29,6 +29,8 @@ import { AddPrintJob1767451444137 } from "@/migrations/1767451444137-AddPrintJob
 import { AddPrinterMaintenanceLog1767909428129 } from "@/migrations/1767909428129-AddPrinterMaintenanceLog";
 import { AddApiKey1778446203015 } from "@/migrations/1778446203015-AddApiKey";
 import { AddCameraSourceType1796400000000 } from "@/migrations/1796400000000-AddCameraSourceType";
+import { AddNotificationChannel1796400000001 } from "@/migrations/1796400000001-AddNotificationChannel";
+import { NotificationChannel } from "@/entities/notification-channel.entity";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -52,6 +54,7 @@ export const AppDataSource = new DataSource({
     PrintJob,
     PrinterMaintenanceLog,
     ApiKey,
+    NotificationChannel,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -72,6 +75,7 @@ export const AppDataSource = new DataSource({
     AddPrinterMaintenanceLog1767909428129,
     AddApiKey1778446203015,
     AddCameraSourceType1796400000000,
+    AddNotificationChannel1796400000001,
   ],
   subscribers: [],
 });
