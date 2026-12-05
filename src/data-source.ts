@@ -35,6 +35,8 @@ import { PrinterFarmState } from "@/entities/printer-farm-state.entity";
 import { AddPrinterFarmState1796400000002 } from "@/migrations/1796400000002-AddPrinterFarmState";
 import { AddFarmCosting1796400000003 } from "@/migrations/1796400000003-AddFarmCosting";
 import { FarmCostSettings } from "@/entities/farm-cost-settings.entity";
+import { FarmOrder, FarmOrderItem } from "@/entities/farm-order.entity";
+import { AddFarmOrders1796400000004 } from "@/migrations/1796400000004-AddFarmOrders";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -61,6 +63,8 @@ export const AppDataSource = new DataSource({
     NotificationChannel,
     PrinterFarmState,
     FarmCostSettings,
+    FarmOrder,
+    FarmOrderItem,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -84,6 +88,7 @@ export const AppDataSource = new DataSource({
     AddNotificationChannel1796400000001,
     AddPrinterFarmState1796400000002,
     AddFarmCosting1796400000003,
+    AddFarmOrders1796400000004,
   ],
   subscribers: [],
 });
