@@ -29,4 +29,12 @@ export class PrinterFarmState {
 
   @Column({ type: "varchar", nullable: true })
   bedStateReason: string | null;
+
+  /** Average power draw while printing; null uses the farm default */
+  @Column({ type: "real", nullable: true })
+  powerWatts: number | null;
+
+  /** Depreciation + maintenance per printing hour; null uses the farm default */
+  @Column({ type: "real", nullable: true })
+  machineHourlyRate: number | null;
 }

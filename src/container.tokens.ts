@@ -58,6 +58,7 @@ export const DITokens = {
   notificationService: "notificationService",
   farmDispatchService: "farmDispatchService",
   farmDispatchTask: "farmDispatchTask",
+  farmCostingService: "farmCostingService",
   socketFactory: "socketFactory",
   printerApiFactory: "printerApiFactory",
   printerLogin: "printerLogin",

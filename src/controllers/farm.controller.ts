@@ -6,6 +6,8 @@ import { authenticate, authorizeRoles } from "@/middleware/authenticate";
 import { ROLES } from "@/constants/authorization.constants";
 import { validateInput } from "@/handlers/validators";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
+import { FarmCostingService } from "@/services/farm/farm-costing.service";
+import { calculateCost } from "@/services/farm/cost-calculator";
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
@@ -15,12 +17,92 @@ const settingsSchema = z.object({
 });
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });
 const reorderSchema = z.object({ jobIds: z.array(z.number().int().positive()) });
+const money = z.number().min(0).max(1_000_000);
+const costSettingsSchema = z
+  .object({
+    currency: z.string().trim().min(1).max(8),
+    filamentCostPerKg: money,
+    electricityCostPerKwh: money,
+    labourCostPerPrint: money,
+    failureMarkupPercent: z.number().min(0).max(500),
+    profitMarginPercent: z.number().min(0).max(1000),
+    defaultPrinterPowerWatts: z.number().min(0).max(10_000),
+    defaultMachineHourlyRate: money,
+  })
+  .partial();
+const printerRatesSchema = z.object({
+  powerWatts: z.number().min(0).max(10_000).nullable().optional(),
+  machineHourlyRate: money.nullable().optional(),
+});
+const estimateSchema = z.object({
+  filamentGrams: z.number().min(0).max(100_000),
+  printSeconds: z
+    .number()
+    .min(0)
+    .max(30 * 24 * 3600),
+  quantity: z.number().int().min(1).max(10_000).optional(),
+  printerId: z.number().int().positive().nullable().optional(),
+});
+const jobCostQuery = z.object({ printerId: z.coerce.number().int().positive().optional() });
 
 /** Farm fork: bed-clear gate, auto-dispatch settings and the farm-wide job pool. */
 @route(AppConstants.apiRoute + "/farm")
 @before([authenticate(), authorizeRoles([ROLES.OPERATOR, ROLES.ADMIN])])
 export class FarmController {
-  constructor(private readonly farmDispatchService: FarmDispatchService) {}
+  constructor(
+    private readonly farmDispatchService: FarmDispatchService,
+    private readonly farmCostingService: FarmCostingService,
+  ) {}
+
+  // ---- costing ----------------------------------------------------------------------------------
+
+  @GET()
+  @route("/costing/settings")
+  async getCostSettings(_req: Request, res: Response) {
+    res.send(await this.farmCostingService.getSettings());
+  }
+
+  @PUT()
+  @route("/costing/settings")
+  @before([authorizeRoles([ROLES.ADMIN])])
+  async updateCostSettings(req: Request, res: Response) {
+    const input = await validateInput(req.body, costSettingsSchema);
+    res.send(await this.farmCostingService.updateSettings(input));
+  }
+
+  @PUT()
+  @route("/costing/printers/:id")
+  @before([authorizeRoles([ROLES.ADMIN])])
+  async updatePrinterRates(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const rates = await validateInput(req.body, printerRatesSchema);
+    const state = await this.farmCostingService.setPrinterRates(id, rates);
+    res.send({ printerId: state.printerId, powerWatts: state.powerWatts, machineHourlyRate: state.machineHourlyRate });
+  }
+
+  @GET()
+  @route("/costing/printers/:id")
+  async getPrinterRates(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    res.send(await this.farmCostingService.ratesFor(id));
+  }
+
+  @POST()
+  @route("/costing/estimate")
+  async estimate(req: Request, res: Response) {
+    const input = await validateInput(req.body, estimateSchema);
+    res.send(await this.farmCostingService.estimate(input));
+  }
+
+  @GET()
+  @route("/costing/jobs/:id")
+  async jobCost(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const { printerId } = await validateInput(req.query, jobCostQuery);
+    res.send(await this.farmCostingService.estimateJob(id, printerId));
+  }
+
+  // ---- printers ---------------------------------------------------------------------------------
 
   @GET()
   @route("/printers")
@@ -48,16 +130,28 @@ export class FarmController {
   @route("/pool")
   async listPool(_req: Request, res: Response) {
     const jobs = await this.farmDispatchService.listPool();
+    const rates = await this.farmCostingService.ratesFor(null);
     res.send(
-      jobs.map((j) => ({
-        id: j.id,
-        fileName: j.fileName,
-        queuePosition: j.queuePosition,
-        printerModel: (j.metadata as any)?.printerModel ?? null,
-        estimatedTimeSeconds: j.metadata?.gcodePrintTimeSeconds ?? null,
-        filamentGrams: j.metadata?.totalFilamentUsedGrams ?? j.metadata?.filamentUsedGrams ?? null,
-        createdAt: j.createdAt,
-      })),
+      jobs.map((j) => {
+        const seconds = j.metadata?.gcodePrintTimeSeconds ?? null;
+        const grams = j.metadata?.totalFilamentUsedGrams ?? j.metadata?.filamentUsedGrams ?? null;
+        const cost =
+          seconds !== null && grams !== null
+            ? calculateCost({ filamentGrams: grams, printSeconds: seconds }, rates)
+            : null;
+        return {
+          id: j.id,
+          fileName: j.fileName,
+          queuePosition: j.queuePosition,
+          printerModel: (j.metadata as any)?.printerModel ?? null,
+          estimatedTimeSeconds: seconds,
+          filamentGrams: grams,
+          currency: rates.currency,
+          estimatedCost: cost?.totalCost ?? null,
+          suggestedPrice: cost?.price ?? null,
+          createdAt: j.createdAt,
+        };
+      }),
     );
   }
 

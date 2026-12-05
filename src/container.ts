@@ -44,6 +44,7 @@ import { CameraTicketService } from "./services/camera/camera-ticket.service";
 import { NotificationService } from "./services/notifications/notification.service";
 import { FarmDispatchService } from "./services/farm/farm-dispatch.service";
 import { FarmDispatchTask } from "./tasks/farm-dispatch.task";
+import { FarmCostingService } from "./services/farm/farm-costing.service";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -106,6 +107,7 @@ export function configureContainer() {
     [di.notificationService]: asClass(NotificationService).singleton(),
     [di.farmDispatchService]: asClass(FarmDispatchService).singleton(),
     [di.farmDispatchTask]: asClass(FarmDispatchTask).singleton(),
+    [di.farmCostingService]: asClass(FarmCostingService).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

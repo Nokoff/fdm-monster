@@ -33,6 +33,8 @@ import { AddNotificationChannel1796400000001 } from "@/migrations/1796400000001-
 import { NotificationChannel } from "@/entities/notification-channel.entity";
 import { PrinterFarmState } from "@/entities/printer-farm-state.entity";
 import { AddPrinterFarmState1796400000002 } from "@/migrations/1796400000002-AddPrinterFarmState";
+import { AddFarmCosting1796400000003 } from "@/migrations/1796400000003-AddFarmCosting";
+import { FarmCostSettings } from "@/entities/farm-cost-settings.entity";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -58,6 +60,7 @@ export const AppDataSource = new DataSource({
     ApiKey,
     NotificationChannel,
     PrinterFarmState,
+    FarmCostSettings,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -80,6 +83,7 @@ export const AppDataSource = new DataSource({
     AddCameraSourceType1796400000000,
     AddNotificationChannel1796400000001,
     AddPrinterFarmState1796400000002,
+    AddFarmCosting1796400000003,
   ],
   subscribers: [],
 });
