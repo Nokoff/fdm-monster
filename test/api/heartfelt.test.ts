@@ -9,6 +9,8 @@ import { PrintJob } from "@/entities/print-job.entity";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { HeartfeltClient } from "@/services/heartfelt/heartfelt.client";
 import type { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
+import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt/heartfelt-status.service";
+import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
 import { parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
 import { suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
@@ -154,6 +156,13 @@ describe("Heartfelt website orders", () => {
   let orders: any[] = [];
   let cancelled: any[] = [];
   let linkValid = "sig1";
+  let events: Repository<HeartfeltStatusEvent>;
+  let statusService: HeartfeltStatusService;
+  /** Bodies POSTed to /api/print-farm/status */
+  const statusPosts: any[] = [];
+  let statusFail = false;
+  const rejectRefs = new Set<string>();
+  const appliedEvents = new Set<string>();
 
   const unit = (ref: string, labelSeq: number, stage: string, printFile?: any) => ({
     ref,
@@ -211,6 +220,26 @@ describe("Heartfelt website orders", () => {
         const list = url.searchParams.get("status") === "cancelled" ? cancelled : orders;
         return json(200, { orders: list, at: "2026-12-05T16:50:00+02:00" });
       }
+      if (url.pathname === "/api/print-farm/status" && req.method === "POST") {
+        let raw = "";
+        req.on("data", (c) => (raw += c));
+        req.on("end", () => {
+          if (req.headers["x-farm-api-version"] !== "1") return json(401, { error: "unauthorized" });
+          const body = JSON.parse(raw);
+          statusPosts.push(body);
+          if (statusFail) return json(503, { error: "unavailable" });
+          json(200, {
+            results: body.events.map((e: any) => {
+              if (rejectRefs.has(e.unit_ref)) return { event_id: e.event_id, ok: false, error: "unknown_unit" };
+              const duplicate = appliedEvents.has(e.event_id);
+              appliedEvents.add(e.event_id);
+              const stage = e.status === "printed" ? "qa" : "printing";
+              return { event_id: e.event_id, ok: true, stage, ...(duplicate ? { duplicate: true } : {}) };
+            }),
+          });
+        });
+        return;
+      }
       if (url.pathname === "/api/print-farm/palette") {
         return json(200, [
           { name: "Cream", hex: "#FEE5A5", material: "PLA", brand: "Generic" },
@@ -227,6 +256,10 @@ describe("Heartfelt website orders", () => {
     request = app.request;
     jobs = (app.container.resolve(DITokens.typeormService) as TypeormService).getDataSource().getRepository(PrintJob);
     sync = app.container.resolve(DITokens.heartfeltSyncService);
+    statusService = app.container.resolve(DITokens.heartfeltStatusService);
+    events = (app.container.resolve(DITokens.typeormService) as TypeormService)
+      .getDataSource()
+      .getRepository(HeartfeltStatusEvent);
     const client = app.container.resolve<HeartfeltClient>(DITokens.heartfeltClient);
     client.rangeThreshold = 2000; // force Range requests for the small test file
     client.rangeChunk = 1500;
@@ -393,6 +426,97 @@ describe("Heartfelt website orders", () => {
     await request.post(`${api}/sync`).expect(200);
     const res = await request.post(`${api}/units/ORD-0042-1/queue`).expect(400);
     expect(JSON.stringify(res.body)).toContain("unsliced project");
+  });
+
+  it("sends print status events to the website in order, once each", async () => {
+    await statusService.flush(); // events from the earlier tests
+    expect(await events.countBy({ state: "pending" })).toBe(0);
+    statusPosts.length = 0;
+
+    await sync.trackPrints([
+      {
+        printerId: 7,
+        printerName: "Kitchen Counter",
+        state: "printing",
+        fileName: "ORD-0042-1 A v3.gcode.3mf",
+        elapsedSeconds: 600,
+      },
+    ]);
+    await sync.trackPrints([
+      { printerId: 7, printerName: "Kitchen Counter", state: "printing", fileName: "ORD-0042-1 A v3.gcode.3mf" },
+    ]);
+    await sync.trackPrints([
+      { printerId: 7, printerName: "Kitchen Counter", state: "complete", fileName: "ORD-0042-1 A v3.gcode.3mf" },
+    ]);
+    expect(await statusService.flush()).toMatchObject({ sent: 2, rejected: 0, failed: false });
+
+    expect(statusPosts).toHaveLength(1);
+    const [started, done] = statusPosts[0].events;
+    expect(started).toMatchObject({
+      unit_ref: "ORD-0042-1",
+      order_id: "hc_0042",
+      status: "printing",
+      file_version: 3,
+      printer: "Kitchen Counter",
+      file_name: "ORD-0042-1 A v3.gcode.3mf",
+    });
+    expect(started.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+    // Dated from when the print started, not when it was seen
+    expect(Math.abs(Date.parse(started.at) - (Date.now() - 600_000))).toBeLessThan(5_000);
+    expect(done).toMatchObject({ status: "printed", file_version: 3 });
+    expect(started.event_id).not.toBe(done.event_id);
+
+    const o = (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0042");
+    expect(o.units[0].websiteStatus).toMatchObject({ status: "printed", state: "sent", stage: "qa", error: null });
+    expect(await statusService.flush()).toMatchObject({ sent: 0 });
+    expect(statusPosts).toHaveLength(1);
+  });
+
+  it("retries a failed request later with the same event ids", async () => {
+    statusPosts.length = 0;
+    statusFail = true;
+    // A reprint matched by its production label only: no file version
+    await sync.trackPrints([
+      { printerId: 8, printerName: "Side Counter", state: "printing", fileName: "0042 - 1. A.gcode" },
+    ]);
+    expect(await statusService.flush()).toMatchObject({ sent: 0, failed: true });
+    const pending = await events.findOneByOrFail({ state: "pending" });
+    expect(pending).toMatchObject({ status: "printing", fileVersion: null, printer: "Side Counter", attempts: 1 });
+    expect(new Date(pending.nextAttemptAt!).getTime()).toBeGreaterThan(Date.now());
+
+    await statusService.flush(); // still backing off: no request
+    expect(statusPosts).toHaveLength(1);
+
+    statusFail = false;
+    await events.update(pending.id, { nextAttemptAt: new Date(Date.now() - 1000) });
+    expect(await statusService.flush()).toMatchObject({ sent: 1 });
+    expect(statusPosts.map((b) => b.events[0].event_id)).toEqual([pending.id, pending.id]);
+    expect(statusPosts[0].events[0].file_version).toBeNull();
+  });
+
+  it("never retries an event the website rejects, and pulls again for an unknown unit", async () => {
+    statusPosts.length = 0;
+    rejectRefs.add("ORD-0042-1");
+    await request.post(`${api}/units/ORD-0042-1/print-status`).send({ printStatus: "failed" }).expect(200);
+    expect(await statusService.flush()).toMatchObject({ sent: 0, rejected: 1, unknownUnit: true });
+    expect(await statusService.flush()).toMatchObject({ rejected: 0 });
+    expect(statusPosts).toHaveLength(1);
+    expect(statusPosts[0].events[0]).toMatchObject({ status: "failed", printer: null });
+
+    const status = (await request.get(`${api}/status`).expect(200)).body;
+    expect(status.statusSync).toMatchObject({ enabled: true, pending: 0, rejected: 1 });
+    const o = (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0042");
+    expect(o.units[0].websiteStatus).toMatchObject({ status: "failed", state: "rejected", error: "unknown_unit" });
+    rejectRefs.clear();
+  });
+
+  it("queues nothing while HEARTFELT_SEND_STATUS=false", async () => {
+    process.env.HEARTFELT_SEND_STATUS = "false";
+    const before = await events.count();
+    await request.post(`${api}/units/ORD-0042-1/print-status`).send({ printStatus: "printed" }).expect(200);
+    expect(await events.count()).toBe(before);
+    delete process.env.HEARTFELT_SEND_STATUS;
+    expect(isoWithOffset(new Date(0))).toMatch(/^19(69|70)-/);
   });
 
   it("validates unit references", async () => {

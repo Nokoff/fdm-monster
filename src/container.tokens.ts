@@ -63,6 +63,7 @@ export const DITokens = {
   liveStatusService: "liveStatusService",
   heartfeltClient: "heartfeltClient",
   heartfeltSyncService: "heartfeltSyncService",
+  heartfeltStatusService: "heartfeltStatusService",
   heartfeltSyncTask: "heartfeltSyncTask",
   socketFactory: "socketFactory",
   printerApiFactory: "printerApiFactory",

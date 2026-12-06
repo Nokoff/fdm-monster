@@ -193,3 +193,63 @@ export class HeartfeltSyncState {
   @Column({ type: "datetime", nullable: true })
   paletteAt: Date | null;
 }
+
+/** Farm fork: a print status event waiting for, or already sent to, POST /api/print-farm/status. */
+@Entity()
+export class HeartfeltStatusEvent {
+  /** event_id; reused on every retry so the website applies it once */
+  @PrimaryColumn({ type: "varchar" })
+  id: string;
+
+  @Column({ type: "varchar" })
+  unitRef: string;
+
+  @Column({ type: "varchar" })
+  orderId: string;
+
+  /** printing | printed | failed */
+  @Column({ type: "varchar" })
+  status: string;
+
+  /** print_file.version printed; null when the print was matched by its label only */
+  @Column({ type: "integer", nullable: true })
+  fileVersion: number | null;
+
+  @Column({ type: "varchar", nullable: true })
+  printer: string | null;
+
+  @Column({ type: "varchar", nullable: true })
+  fileName: string | null;
+
+  /** Queue order: epoch milliseconds, strictly increasing (createdAt only has whole seconds) */
+  @Column({ type: "integer" })
+  seq: number;
+
+  /** When it happened on the farm, ISO 8601 with offset */
+  @Column({ type: "varchar" })
+  at: string;
+
+  /** pending | sent | rejected */
+  @Column({ type: "varchar", default: "pending" })
+  state: string;
+
+  @Column({ type: "integer", default: 0 })
+  attempts: number;
+
+  @Column({ type: "datetime", nullable: true })
+  nextAttemptAt: Date | null;
+
+  /** Why the last attempt failed (network, HTTP) or why the website rejected the event */
+  @Column({ type: "text", nullable: true })
+  lastError: string | null;
+
+  /** The website's result for this event */
+  @Column({ type: "json", nullable: true })
+  result: Record<string, any> | null;
+
+  @Column({ type: "datetime", nullable: true })
+  sentAt: Date | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+}

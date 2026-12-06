@@ -37,8 +37,9 @@ import { AddFarmCosting1796400000003 } from "@/migrations/1796400000003-AddFarmC
 import { FarmCostSettings } from "@/entities/farm-cost-settings.entity";
 import { FarmOrder, FarmOrderItem } from "@/entities/farm-order.entity";
 import { AddFarmOrders1796400000004 } from "@/migrations/1796400000004-AddFarmOrders";
-import { HeartfeltOrder, HeartfeltSyncState, HeartfeltUnit } from "@/entities/heartfelt.entity";
+import { HeartfeltOrder, HeartfeltStatusEvent, HeartfeltSyncState, HeartfeltUnit } from "@/entities/heartfelt.entity";
 import { AddHeartfeltOrders1796400000005 } from "@/migrations/1796400000005-AddHeartfeltOrders";
+import { AddHeartfeltStatusEvents1796400000006 } from "@/migrations/1796400000006-AddHeartfeltStatusEvents";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -70,6 +71,7 @@ export const AppDataSource = new DataSource({
     HeartfeltOrder,
     HeartfeltUnit,
     HeartfeltSyncState,
+    HeartfeltStatusEvent,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -95,6 +97,7 @@ export const AppDataSource = new DataSource({
     AddFarmCosting1796400000003,
     AddFarmOrders1796400000004,
     AddHeartfeltOrders1796400000005,
+    AddHeartfeltStatusEvents1796400000006,
   ],
   subscribers: [],
 });

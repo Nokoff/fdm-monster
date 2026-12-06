@@ -71,3 +71,10 @@ export function storageFileName(fileBase: string, sourceName: string, version?: 
     .trim();
   return `${clean}${version && version > 1 ? ` v${version}` : ""}${ext}`;
 }
+
+/** "ORD-40-3" and "ORD-0040-3" are the same unit */
+export function sameUnitRef(a: string, b: string): boolean {
+  const pa = /^ORD-(\d+)-(\d+)$/.exec(a.trim());
+  const pb = /^ORD-(\d+)-(\d+)$/.exec(b.trim());
+  return !!pa && !!pb && Number(pa[1]) === Number(pb[1]) && Number(pa[2]) === Number(pb[2]);
+}

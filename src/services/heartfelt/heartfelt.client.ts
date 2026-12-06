@@ -20,6 +20,32 @@ export interface HeartfeltPaletteEntry {
   brand?: string | null;
 }
 
+/** One event for POST /api/print-farm/status */
+export interface HeartfeltStatusEventBody {
+  event_id: string;
+  unit_ref: string;
+  order_id: string;
+  status: "printing" | "printed" | "failed";
+  file_version: number | null;
+  printer: string | null;
+  file_name: string | null;
+  at: string;
+}
+
+/** The website's result for one event, in the order sent */
+export interface HeartfeltStatusResult {
+  event_id: string | null;
+  ok: boolean;
+  stage?: string;
+  duplicate?: boolean;
+  ignored?: string;
+  error?: string;
+  message?: string;
+}
+
+/** The website takes at most 100 events per request */
+export const STATUS_BATCH_LIMIT = 100;
+
 export class HeartfeltHttpError extends Error {
   constructor(
     message: string,
@@ -72,6 +98,13 @@ export class HeartfeltClient {
     const list = Array.isArray(body) ? body : Array.isArray(body?.palette) ? body.palette : null;
     if (!list) throw new Error("Unexpected /palette reply");
     return list.filter((p: any) => p && typeof p.name === "string" && typeof p.hex === "string");
+  }
+
+  /** Sends print status events. Throws HeartfeltHttpError for a non-2xx reply (the whole batch failed). */
+  async sendStatus(events: HeartfeltStatusEventBody[]): Promise<HeartfeltStatusResult[]> {
+    const body = await this.request(`/api/print-farm/status`, { method: "POST", body: JSON.stringify({ events }) });
+    if (!Array.isArray(body?.results)) throw new Error("Unexpected /status reply: expected { results: [...] }");
+    return body.results as HeartfeltStatusResult[];
   }
 
   /**
@@ -130,11 +163,22 @@ export class HeartfeltClient {
     return fetch(absolute, { headers, signal: AbortSignal.timeout(this.downloadTimeoutMs) });
   }
 
-  private async getJson(path: string): Promise<any> {
+  private getJson(path: string): Promise<any> {
+    return this.request(path);
+  }
+
+  private async request(path: string, init: { method?: string; body?: string } = {}): Promise<any> {
     const cfg = this.config();
     if (!cfg) throw new Error("Heartfelt integration is not configured (HEARTFELT_BASE_URL / HEARTFELT_API_KEY)");
     const res = await fetch(`${cfg.baseUrl}${path}`, {
-      headers: { Authorization: `Bearer ${cfg.apiKey}`, Accept: "application/json", "X-Farm-API-Version": "1" },
+      method: init.method ?? "GET",
+      body: init.body,
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        Accept: "application/json",
+        "X-Farm-API-Version": "1",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+      },
       signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     if (!res.ok) {

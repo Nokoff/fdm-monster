@@ -1,0 +1,250 @@
+import { randomUUID } from "node:crypto";
+import { In, type Repository } from "typeorm";
+import { TypeormService } from "@/services/typeorm/typeorm.service";
+import type { ILoggerFactory } from "@/handlers/logger-factory";
+import type { LoggerService } from "@/handlers/logger";
+import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
+import {
+  HeartfeltClient,
+  HeartfeltHttpError,
+  type HeartfeltStatusEventBody,
+  type HeartfeltStatusResult,
+  STATUS_BATCH_LIMIT,
+} from "./heartfelt.client";
+
+export type PrintEventStatus = "printing" | "printed" | "failed";
+
+export interface NewStatusEvent {
+  unitRef: string;
+  orderId: string;
+  status: PrintEventStatus;
+  fileVersion: number | null;
+  printer: string | null;
+  fileName: string | null;
+  /** When it happened on the farm */
+  at: Date;
+}
+
+export interface StatusSyncSummary {
+  enabled: boolean;
+  pending: number;
+  rejected: number;
+  lastSentAt: Date | null;
+  /** Why the last attempt failed (network, HTTP 401/5xx), while events are still waiting */
+  lastError: string | null;
+}
+
+export interface UnitWebsiteStatus {
+  status: string;
+  state: string;
+  at: string;
+  stage: string | null;
+  error: string | null;
+}
+
+export interface FlushResult {
+  sent: number;
+  rejected: number;
+  failed: boolean;
+  /** The website did not know a unit reference: pull orders again */
+  unknownUnit: boolean;
+}
+
+const BACKOFF_START_MS = 30_000;
+const BACKOFF_MAX_MS = 30 * 60_000;
+
+/** ISO 8601 in the server's local time with its offset, e.g. 2026-12-06T14:05:00+02:00 */
+export function isoWithOffset(date: Date): string {
+  const pad = (n: number) => String(Math.trunc(Math.abs(n))).padStart(2, "0");
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(offset / 60)}:${pad(offset % 60)}`
+  );
+}
+
+/**
+ * Farm fork: tells the website when a unit starts printing, has printed or failed
+ * (POST /api/print-farm/status). Events are stored first, then sent in batches of up to 100, one request at a
+ * time. Network errors, 401 and 5xx are retried with backoff using the same event_id; an event the website
+ * rejects (ok: false) is never retried. HEARTFELT_SEND_STATUS=false turns sending (and queueing) off.
+ */
+export class HeartfeltStatusService {
+  private readonly logger: LoggerService;
+  private readonly eventRepository: Repository<HeartfeltStatusEvent>;
+  private flushing: Promise<FlushResult> | null = null;
+  private lastSentAt: Date | null = null;
+  private lastError: string | null = null;
+  private lastSeq = 0;
+
+  constructor(
+    loggerFactory: ILoggerFactory,
+    typeormService: TypeormService,
+    private readonly heartfeltClient: HeartfeltClient,
+  ) {
+    this.logger = loggerFactory(HeartfeltStatusService.name);
+    this.eventRepository = typeormService.getDataSource().getRepository(HeartfeltStatusEvent);
+  }
+
+  isEnabled() {
+    return this.heartfeltClient.isConfigured() && process.env.HEARTFELT_SEND_STATUS?.trim().toLowerCase() !== "false";
+  }
+
+  async queue(event: NewStatusEvent): Promise<HeartfeltStatusEvent | null> {
+    if (!this.isEnabled()) return null;
+    const saved = await this.eventRepository.save(
+      this.eventRepository.create({
+        id: randomUUID(),
+        unitRef: event.unitRef,
+        orderId: event.orderId,
+        status: event.status,
+        fileVersion: event.fileVersion,
+        printer: event.printer,
+        fileName: event.fileName,
+        seq: (this.lastSeq = Math.max(Date.now(), this.lastSeq + 1)),
+        at: isoWithOffset(event.at),
+        state: "pending",
+        attempts: 0,
+        nextAttemptAt: null,
+      }),
+    );
+    this.logger.log(`Queued website status ${event.status} for ${event.unitRef}`);
+    return saved;
+  }
+
+  /** Sends due events, one batch request at a time, until none are due or a request fails. */
+  flush(): Promise<FlushResult> {
+    if (!this.flushing) this.flushing = this.doFlush().finally(() => (this.flushing = null));
+    return this.flushing;
+  }
+
+  private async doFlush(): Promise<FlushResult> {
+    const result: FlushResult = { sent: 0, rejected: 0, failed: false, unknownUnit: false };
+    if (!this.isEnabled()) return result;
+    for (;;) {
+      // Oldest first; while the oldest waits out its backoff, newer events wait behind it to keep the order
+      const due = await this.eventRepository.find({
+        where: { state: "pending" },
+        order: { seq: "ASC" },
+        take: STATUS_BATCH_LIMIT,
+      });
+      if (!due.length) return result;
+      if (due[0].nextAttemptAt && new Date(due[0].nextAttemptAt).getTime() > Date.now()) return result;
+
+      let replies: HeartfeltStatusResult[];
+      try {
+        replies = await this.heartfeltClient.sendStatus(due.map(toBody));
+      } catch (e) {
+        const message = (e as Error).message;
+        // A whole-request 400 means this batch itself is malformed; resending it cannot help
+        if (e instanceof HeartfeltHttpError && e.status === 400) {
+          for (const ev of due) this.reject(ev, { event_id: ev.id, ok: false, error: "invalid_body", message });
+          await this.eventRepository.save(due);
+          result.rejected += due.length;
+          this.logger.error(`Website rejected a status batch of ${due.length}: ${message}`);
+          continue;
+        }
+        this.lastError = message;
+        for (const ev of due) {
+          ev.attempts += 1;
+          ev.lastError = message;
+          ev.nextAttemptAt = new Date(Date.now() + backoffMs(ev.attempts));
+        }
+        await this.eventRepository.save(due);
+        this.logger.warn(`Sending ${due.length} status event(s) failed, will retry: ${message}`);
+        result.failed = true;
+        return result;
+      }
+
+      const byId = new Map(replies.filter((r) => r?.event_id).map((r) => [r.event_id!, r]));
+      due.forEach((ev, i) => {
+        const reply = byId.get(ev.id) ?? (replies[i]?.event_id === null ? replies[i] : undefined);
+        if (!reply) {
+          // No result for it; send it again later (the website de-duplicates by event_id)
+          ev.attempts += 1;
+          ev.lastError = "No result for this event in the reply";
+          ev.nextAttemptAt = new Date(Date.now() + backoffMs(ev.attempts));
+          return;
+        }
+        if (reply.ok) {
+          ev.state = "sent";
+          ev.result = reply as any;
+          ev.lastError = null;
+          ev.sentAt = new Date();
+          result.sent++;
+        } else {
+          this.reject(ev, reply);
+          result.rejected++;
+          if (reply.error === "unknown_unit") result.unknownUnit = true;
+          this.logger.warn(
+            `Website rejected ${ev.status} for ${ev.unitRef}: ${reply.error}${reply.message ? ` (${reply.message})` : ""}`,
+          );
+        }
+      });
+      await this.eventRepository.save(due);
+      this.lastSentAt = new Date();
+      this.lastError = null;
+    }
+  }
+
+  private reject(ev: HeartfeltStatusEvent, reply: HeartfeltStatusResult) {
+    ev.state = "rejected";
+    ev.result = reply as any;
+    ev.lastError = `${reply.error ?? "rejected"}${reply.message ? `: ${reply.message}` : ""}`;
+    ev.sentAt = new Date();
+  }
+
+  async summary(): Promise<StatusSyncSummary> {
+    return {
+      enabled: this.isEnabled(),
+      pending: await this.eventRepository.count({ where: { state: "pending" } }),
+      rejected: await this.eventRepository.count({ where: { state: "rejected" } }),
+      lastSentAt: this.lastSentAt,
+      lastError: this.lastError,
+    };
+  }
+
+  /** The newest event per unit, for the orders page */
+  async latestByUnit(refs: string[]): Promise<Map<string, UnitWebsiteStatus>> {
+    const map = new Map<string, UnitWebsiteStatus>();
+    if (!refs.length) return map;
+    const events = await this.eventRepository.find({
+      where: { unitRef: In(refs) },
+      order: { seq: "DESC" },
+    });
+    for (const ev of events) {
+      if (map.has(ev.unitRef)) continue;
+      map.set(ev.unitRef, {
+        status: ev.status,
+        state: ev.state,
+        at: ev.at,
+        stage: (ev.result as any)?.stage ?? null,
+        error: ev.state === "sent" ? null : ev.lastError,
+      });
+    }
+    return map;
+  }
+
+  async listEvents(limit = 50): Promise<HeartfeltStatusEvent[]> {
+    return this.eventRepository.find({ order: { seq: "DESC" }, take: Math.min(Math.max(limit, 1), 500) });
+  }
+}
+
+function backoffMs(attempts: number) {
+  return Math.min(BACKOFF_START_MS * 2 ** Math.max(attempts - 1, 0), BACKOFF_MAX_MS);
+}
+
+function toBody(ev: HeartfeltStatusEvent): HeartfeltStatusEventBody {
+  return {
+    event_id: ev.id,
+    unit_ref: ev.unitRef,
+    order_id: ev.orderId,
+    status: ev.status as HeartfeltStatusEventBody["status"],
+    file_version: ev.fileVersion,
+    printer: ev.printer,
+    file_name: ev.fileName,
+    at: ev.at,
+  };
+}

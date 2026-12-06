@@ -20,8 +20,15 @@ import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { BadRequestException, NotFoundException } from "@/exceptions/runtime.exceptions";
 import { HeartfeltClient, HeartfeltHttpError } from "./heartfelt.client";
 import { readPrintFileFilaments } from "./print-file-filaments";
-import { parseFileName, sameOrderNumber, storageFileName } from "./unit-reference.util";
+import { parseFileName, sameOrderNumber, sameUnitRef, storageFileName } from "./unit-reference.util";
 import { nearestPaletteName } from "./colour.util";
+import {
+  HeartfeltStatusService,
+  type PrintEventStatus,
+  type StatusSyncSummary,
+  type UnitWebsiteStatus,
+} from "./heartfelt-status.service";
+import { PrinterCache } from "@/state/printer.cache";
 
 /** Stages whose approved print file the farm fetches (spec: ready_for_print and later, while still printable) */
 export const DOWNLOAD_STAGES = ["ready_for_print", "printing"];
@@ -72,6 +79,8 @@ export interface HeartfeltUnitDto {
   printerId: number | null;
   printedFileName: string | null;
   printedAt: Date | null;
+  /** The newest print status event for this unit and whether the website took it */
+  websiteStatus: UnitWebsiteStatus | null;
 }
 
 export interface HeartfeltOrderDto {
@@ -99,6 +108,7 @@ export interface HeartfeltStatusDto {
   paletteSize: number;
   orders: number;
   units: number;
+  statusSync: StatusSyncSummary;
 }
 
 export interface PollResult {
@@ -122,6 +132,9 @@ export interface LivePrintSample {
   printerId: number;
   state: string;
   fileName: string | null;
+  printerName?: string | null;
+  /** Seconds the current print has run, to date a `printing` event from when it started */
+  elapsedSeconds?: number | null;
 }
 
 /** Farm fork: pulls website orders, fetches their approved print files and follows their prints. */
@@ -141,6 +154,8 @@ export class HeartfeltSyncService {
     private readonly fileStorageService: FileStorageService,
     private readonly fileAnalysisService: FileAnalysisService,
     private readonly farmDispatchService: FarmDispatchService,
+    private readonly heartfeltStatusService: HeartfeltStatusService,
+    private readonly printerCache: PrinterCache,
   ) {
     this.logger = loggerFactory(HeartfeltSyncService.name);
     const ds = typeormService.getDataSource();
@@ -173,6 +188,7 @@ export class HeartfeltSyncService {
       paletteSize: state.palette?.length ?? 0,
       orders: await this.orderRepository.count(),
       units: await this.unitRepository.count({ where: { removed: false } }),
+      statusSync: await this.heartfeltStatusService.summary(),
     };
   }
 
@@ -468,12 +484,50 @@ export class HeartfeltSyncService {
     return this.unitRepository.save(u);
   }
 
+  /** Sets a unit's print status by hand; a change to printed or failed is also sent to the website. */
   async setPrintStatus(ref: string, printStatus: "printed" | "failed" | null): Promise<HeartfeltUnit> {
     const u = await this.unitRepository.findOneBy({ ref });
     if (!u) throw new NotFoundException(`Unit ${ref} not found`);
+    const previous = u.printStatus;
     u.printStatus = printStatus;
     u.printedAt = printStatus === "printed" ? new Date() : null;
-    return this.unitRepository.save(u);
+    const saved = await this.unitRepository.save(u);
+    if (printStatus && printStatus !== previous) {
+      const byRef = parseFileName(u.printedFileName).refs.some((r) => sameUnitRef(r.ref, u.ref));
+      await this.queueStatus(u, printStatus, {
+        printer: u.printerId ? await this.printerName(u.printerId) : null,
+        fileName: u.printedFileName,
+        fileVersion: byRef ? this.fileVersionFor(u, u.printedFileName) : null,
+        at: new Date(),
+      });
+    }
+    return saved;
+  }
+
+  private async queueStatus(
+    u: HeartfeltUnit,
+    status: PrintEventStatus,
+    e: { printer: string | null; fileName: string | null; fileVersion: number | null; at: Date },
+  ) {
+    try {
+      await this.heartfeltStatusService.queue({ unitRef: u.ref, orderId: u.orderId, status, ...e });
+    } catch (err) {
+      this.logger.error(`Could not queue website status ${status} for ${u.ref}: ${(err as Error).message}`);
+    }
+  }
+
+  private async printerName(printerId: number): Promise<string | null> {
+    return this.printerCache.getNameAsync(printerId).catch(() => null);
+  }
+
+  /**
+   * The print_file.version a file name holds: an explicit " v3" suffix (as the farm names downloads), else
+   * version 1 when that is the only version the website has sent; otherwise unknown.
+   */
+  fileVersionFor(u: HeartfeltUnit, fileName: string | null): number | null {
+    const m = /\sv(\d+)(?=[\s._-]|$)/i.exec((fileName ?? "").split(/[\\/]/).pop() ?? "");
+    if (m) return Number(m[1]);
+    return u.printFile?.version === 1 ? 1 : null;
   }
 
   /** Finds the order and units a printer's current file belongs to. */
@@ -529,6 +583,7 @@ export class HeartfeltSyncService {
       const match = await this.matchFileName(p.fileName);
       if (!match) continue;
       for (const u of match.units) {
+        const previous = u.printStatus;
         let next: string | null = u.printStatus;
         if (p.state === "printing" || p.state === "paused") next = "printing";
         else if (p.state === "complete" && u.printStatus !== "printed") next = "printed";
@@ -541,6 +596,15 @@ export class HeartfeltSyncService {
         if (next === "printed") u.printedAt = new Date();
         await this.unitRepository.save(u);
         changed.push(u.ref);
+        if (next && next !== previous) {
+          const elapsed = next === "printing" ? Number(p.elapsedSeconds) : NaN;
+          await this.queueStatus(u, next as PrintEventStatus, {
+            printer: p.printerName ?? (await this.printerName(p.printerId)),
+            fileName: p.fileName,
+            fileVersion: match.matchedBy === "ref" ? this.fileVersionFor(u, p.fileName) : null,
+            at: new Date(Date.now() - (Number.isFinite(elapsed) && elapsed > 0 ? elapsed * 1000 : 0)),
+          });
+        }
       }
     }
     if (changed.length) this.logger.log(`Print status changed for ${changed.join(", ")}`);
@@ -553,7 +617,8 @@ export class HeartfeltSyncService {
     const jobIds = orders.flatMap((o) => o.units.map((u) => u.jobId).filter((id): id is number => !!id));
     const jobs = jobIds.length ? await this.jobRepository.find({ where: { id: In(jobIds) } }) : [];
     const jobStatus = new Map(jobs.map((j) => [j.id, j.status]));
-    const dtos = orders.map((o) => this.toDto(o, jobStatus, state.palette ?? []));
+    const website = await this.heartfeltStatusService.latestByUnit(orders.flatMap((o) => o.units.map((u) => u.ref)));
+    const dtos = orders.map((o) => this.toDto(o, jobStatus, state.palette ?? [], website));
     return includeDone ? dtos : dtos.filter((o) => o.status === "paid" && o.progress.printed < o.progress.units);
   }
 
@@ -571,6 +636,7 @@ export class HeartfeltSyncService {
     o: HeartfeltOrder,
     jobStatus: Map<number, string>,
     palette: HeartfeltSyncState["palette"],
+    website: Map<string, UnitWebsiteStatus>,
   ): HeartfeltOrderDto {
     const units = [...o.units]
       .sort((a, b) => (a.labelSeq ?? 999) - (b.labelSeq ?? 999) || a.ref.localeCompare(b.ref))
@@ -600,6 +666,7 @@ export class HeartfeltSyncService {
           printerId: u.printerId,
           printedFileName: u.printedFileName,
           printedAt: u.printedAt,
+          websiteStatus: website.get(u.ref) ?? null,
         };
       });
     const counted = units.filter((u) => !u.removed);

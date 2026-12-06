@@ -49,6 +49,7 @@ import { FarmOrderService } from "./services/farm/farm-order.service";
 import { LiveStatusService } from "./services/farm/live-status.service";
 import { HeartfeltClient } from "./services/heartfelt/heartfelt.client";
 import { HeartfeltSyncService } from "./services/heartfelt/heartfelt-sync.service";
+import { HeartfeltStatusService } from "./services/heartfelt/heartfelt-status.service";
 import { HeartfeltSyncTask } from "./tasks/heartfelt-sync.task";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
@@ -116,6 +117,7 @@ export function configureContainer() {
     [di.farmOrderService]: asClass(FarmOrderService).singleton(),
     [di.liveStatusService]: asClass(LiveStatusService).singleton(),
     [di.heartfeltClient]: asClass(HeartfeltClient).singleton(),
+    [di.heartfeltStatusService]: asClass(HeartfeltStatusService).singleton(),
     [di.heartfeltSyncService]: asClass(HeartfeltSyncService).singleton(),
     [di.heartfeltSyncTask]: asClass(HeartfeltSyncTask).singleton(),
     [di.printerService]: asClass(PrinterService),
