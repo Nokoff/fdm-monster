@@ -14,6 +14,7 @@ const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
 const settingsSchema = z.object({
   autoDispatch: z.boolean().optional(),
+  singleColour: z.boolean().optional(),
   printerModel: z.string().trim().max(120).nullable().optional(),
 });
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });

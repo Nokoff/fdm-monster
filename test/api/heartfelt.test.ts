@@ -11,9 +11,11 @@ import type { HeartfeltClient } from "@/services/heartfelt/heartfelt.client";
 import type { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt/heartfelt-status.service";
 import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
+import type { LiveStatusService } from "@/services/farm/live-status.service";
+import type { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
-import { suggestNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
+import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
 import { colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
 import type { Repository } from "typeorm";
 import type { Test } from "supertest";
@@ -124,36 +126,118 @@ describe("printer suggestions", () => {
     expect(ranked[3]).toMatchObject({ suitable: false });
   });
 
+  it("offers a single-colour printer only one-colour units, matching any loaded AMS tray", () => {
+    const ams = ["#FFFFFF", "#000000", "#FEE5A5", "#6F4C2F", "#FF0000", "#00AE42", "#1E88E5", "#FFD700"];
+    const p1s = {
+      ...u1(9, ams),
+      name: "Single P1S",
+      printerModel: "Bambu Lab P1S",
+      singleColour: true,
+    };
+    const twoColour = { ...unit, printerModel: "Bambu Lab P1S" };
+    const [two] = suggestPrinters(twoColour, [p1s]);
+    expect(two.suitable).toBe(false);
+    expect(two.reasons).toContain("Uses 2 colours, this printer is kept for single-colour prints");
+
+    const [one] = suggestPrinters({ ...twoColour, filaments: [twoColour.filaments[1]] }, [p1s]);
+    expect(one).toMatchObject({ suitable: true, missing: [] });
+
+    // Without the setting the same eight trays take the two-colour unit
+    expect(suggestPrinters(twoColour, [{ ...p1s, singleColour: false }])[0].suitable).toBe(true);
+  });
+
+  const candidate = (ref: string, shipBy: string | null, colours: string[], printerModel = "Snapmaker U1") => ({
+    ref,
+    orderNumber: ref.split("-")[1],
+    customerName: "Test",
+    itemName: null,
+    shipBy,
+    operationsUrl: null,
+    needsSlicing: ref === "ORD-0002-1",
+    printerModel,
+    filaments: colours.map((color, i) => ({ slot: i + 1, color, type: "PLA", grams: 1 })),
+  });
+
   it("suggests the next print for a finished printer by colours already loaded, then ship-by date", () => {
-    const candidate = (ref: string, shipBy: string | null, colours: string[], printerModel = "Snapmaker U1") => ({
-      ref,
-      orderNumber: ref.split("-")[1],
-      customerName: "Test",
-      itemName: null,
-      shipBy,
-      operationsUrl: null,
-      needsSlicing: ref === "ORD-0002-1",
-      printerModel,
-      filaments: colours.map((color, i) => ({ slot: i + 1, color, type: "PLA", grams: 1 })),
-    });
     const finished = u1(1, ["#FEE5A5", "#6F4C2F", "#FFFFFF", "#000000"], { state: "complete" });
-    const ranked = suggestNextPrints(
-      finished,
-      [
-        candidate("ORD-0001-1", "2026-12-01", ["#FEE5A5", "#6F4C2F", "#1E88E5"]), // 1 swap, most urgent
-        candidate("ORD-0002-1", "2026-12-20", ["#FEE5A5", "#6F4C2F", "#FFFFFF"]), // no swaps
-        candidate("ORD-0003-1", "2026-12-10", ["#FEE5A5", "#000000"]), // no swaps, sooner than 0002
-        candidate("ORD-0004-1", null, ["#FEE5A5"], "Bambu Lab P1S"), // wrong printer model
-        candidate("ORD-0005-1", "2026-12-02", ["#FEE5A5", "#6F4C2F", "#FFFFFF", "#000000", "#FF0000"]), // more colours than slots
-      ],
-      [],
-      3,
-    );
-    expect(ranked.map((r) => r.ref)).toEqual(["ORD-0003-1", "ORD-0002-1", "ORD-0001-1"]);
-    expect(ranked[0]).toMatchObject({ matchedColours: 2, neededColours: 2, missing: [], needsSlicing: false });
-    expect(ranked[1].needsSlicing).toBe(true);
-    expect(ranked[2]).toMatchObject({ matchedColours: 2, neededColours: 3 });
-    expect(ranked[2].missing).toEqual([{ color: "#1E88E5", type: "PLA", paletteName: null }]);
+    const units = [
+      candidate("ORD-0001-1", "2026-12-01", ["#FEE5A5", "#6F4C2F", "#1E88E5"]), // 1 swap, most urgent
+      candidate("ORD-0002-1", "2026-12-20", ["#FEE5A5", "#6F4C2F", "#FFFFFF"]), // no swaps
+      candidate("ORD-0003-1", "2026-12-10", ["#FEE5A5", "#000000"]), // no swaps, sooner than 0002
+      candidate("ORD-0004-1", null, ["#FEE5A5"], "Bambu Lab P1S"), // wrong printer model
+      candidate("ORD-0005-1", "2026-12-02", ["#FEE5A5", "#6F4C2F", "#FFFFFF", "#000000", "#FF0000"]), // more colours than slots
+    ];
+
+    // One printer at a time shows the order of preference: each pick is taken off the list
+    const picks = [];
+    let left = units;
+    for (let next = assignNextPrints([finished], left)[1]; next; next = assignNextPrints([finished], left)[1]) {
+      picks.push(next);
+      left = left.filter((c) => c.ref !== next.ref);
+    }
+    expect(picks.map((r) => r.ref)).toEqual(["ORD-0003-1", "ORD-0002-1", "ORD-0001-1"]);
+    expect(picks[0]).toMatchObject({ matchedColours: 2, neededColours: 2, missing: [], needsSlicing: false });
+    expect(picks[1].needsSlicing).toBe(true);
+    expect(picks[2]).toMatchObject({ matchedColours: 2, neededColours: 3 });
+    expect(picks[2].missing).toEqual([{ color: "#1E88E5", type: "PLA", paletteName: null }]);
+  });
+
+  it("gives every printer a different unit, by colour swaps and when it will be free", () => {
+    const assigned = (printers: SuggestionPrinter[], units: ReturnType<typeof candidate>[]) =>
+      Object.fromEntries(Object.entries(assignNextPrints(printers, units)).map(([id, s]) => [id, s.ref]));
+    const cream = candidate("ORD-0001-1", "2026-12-20", ["#FEE5A5"]);
+    const brown = candidate("ORD-0002-1", "2026-12-10", ["#6F4C2F"]);
+
+    // Each unit goes where its colour is loaded, whichever printer comes first
+    expect(assigned([u1(1, ["#6F4C2F"]), u1(2, ["#FEE5A5"])], [cream, brown])).toEqual({
+      "1": "ORD-0002-1",
+      "2": "ORD-0001-1",
+    });
+
+    // A swap costs 30 minutes of waiting: worth waiting 10 minutes for the colour, not 2 hours
+    const idle = u1(1, ["#FFFFFF"]);
+    const busy = (remainingSeconds: number) => u1(2, ["#FEE5A5"], { state: "printing", remainingSeconds });
+    expect(assigned([idle, busy(600)], [cream])).toEqual({ "2": "ORD-0001-1" });
+    expect(assigned([idle, busy(7200)], [cream])).toEqual({ "1": "ORD-0001-1" });
+
+    // Between equal printers, the one free sooner gets the more urgent unit
+    const printing = (id: number, remainingSeconds: number) =>
+      u1(id, ["#FEE5A5", "#6F4C2F"], { state: "printing", remainingSeconds });
+    expect(assigned([printing(1, 3600), printing(2, 600)], [cream, brown])).toEqual({
+      "2": "ORD-0002-1",
+      "1": "ORD-0001-1",
+    });
+
+    // A cancelled printer shows no suggestion, so it takes none
+    expect(assigned([u1(1, ["#FEE5A5"], { state: "cancelled" }), busy(600)], [cream])).toEqual({
+      "2": "ORD-0001-1",
+    });
+  });
+
+  it("prints an order's units together before starting another order", () => {
+    const refs = (printers: Parameters<typeof assignNextPrints>[0], units: Parameters<typeof assignNextPrints>[1]) =>
+      Object.fromEntries(Object.entries(assignNextPrints(printers, units)).map(([id, s]) => [id, s.ref]));
+    const urgent = candidate("ORD-0001-1", "2026-12-01", ["#FEE5A5"]); // no swaps, ships first
+    const second = candidate("ORD-0002-2", "2026-12-20", ["#6F4C2F"]); // needs a swap
+    const idle = u1(1, ["#FEE5A5"]);
+
+    // An order with a unit already printing or printed beats a quicker, more urgent one
+    expect(refs([idle], [urgent, second])).toEqual({ "1": "ORD-0001-1" });
+    expect(refs([idle], [urgent, { ...second, orderStarted: true }])).toEqual({ "1": "ORD-0002-2" });
+
+    // Once one unit of an order is picked, its other unit goes to the next printer ahead of a more urgent order
+    const first = candidate("ORD-0002-1", "2026-12-20", ["#FEE5A5"]);
+    const other = candidate("ORD-0003-1", "2026-12-21", ["#FEE5A5"]);
+    expect(refs([idle, u1(2, ["#FEE5A5"])], [{ ...first, shipBy: "2026-11-30" }, urgent, second])).toEqual({
+      "1": "ORD-0002-1",
+      "2": "ORD-0002-2",
+    });
+
+    // Between printers that suit equally, the one already on that order carries on with it
+    expect(refs([idle, { ...u1(2, ["#FEE5A5"]), currentOrder: "0002" }], [first, other])).toEqual({
+      "2": "ORD-0002-1",
+      "1": "ORD-0003-1",
+    });
   });
 });
 
@@ -182,6 +266,8 @@ describe("Heartfelt website orders", () => {
   let site: http.Server;
   let jobs: Repository<PrintJob>;
   let sync: HeartfeltSyncService;
+  let liveStatus: LiveStatusService;
+  let dispatch: FarmDispatchService;
   const file = make3mf();
   const sha = createHash("sha256").update(file).digest("hex");
   const requests: { path: string; range?: string; auth?: string }[] = [];
@@ -292,6 +378,8 @@ describe("Heartfelt website orders", () => {
     request = app.request;
     jobs = (app.container.resolve(DITokens.typeormService) as TypeormService).getDataSource().getRepository(PrintJob);
     sync = app.container.resolve(DITokens.heartfeltSyncService);
+    liveStatus = app.container.resolve(DITokens.liveStatusService);
+    dispatch = app.container.resolve(DITokens.farmDispatchService);
     roleService = app.container.resolve(DITokens.roleService);
     statusService = app.container.resolve(DITokens.heartfeltStatusService);
     events = (app.container.resolve(DITokens.typeormService) as TypeormService)
@@ -362,6 +450,12 @@ describe("Heartfelt website orders", () => {
     expect(Buffer.compare(download.body, file)).toBe(0);
     await request.get(`${api}/units/ORD-0040-2/file`).expect(404);
 
+    // The plate picture inside the 3MF, for the Live page's suggestions
+    const picture = await request.get(`${api}/units/ORD-0040-1/thumbnail`).expect(200);
+    expect(picture.headers["content-type"]).toContain("image/png");
+    expect(picture.body.length).toBe(160 * 32);
+    await request.get(`${api}/units/ORD-0040-2/thumbnail`).expect(404);
+
     const status = (await request.get(`${api}/status`).expect(200)).body;
     expect(status).toMatchObject({
       configured: true,
@@ -369,6 +463,33 @@ describe("Heartfelt website orders", () => {
       paletteSize: 2,
       lastError: null,
     });
+  });
+
+  it("suggests each unit to one printer only, which may be a busy one", async () => {
+    const states = ["printing", "offline", "disabled", "cancelled"];
+    const live = vi.spyOn(liveStatus, "listLive").mockResolvedValue(
+      states.map((state, i) => ({
+        printerId: i + 1,
+        name: state,
+        enabled: state !== "disabled",
+        online: state !== "offline",
+        state,
+        remainingSeconds: 600,
+        filaments: [],
+        order: null,
+      })) as any,
+    );
+    const farm = vi
+      .spyOn(dispatch, "listStatus")
+      .mockResolvedValue(states.map((_, i) => ({ printerId: i + 1, printerModel: "Snapmaker U1" })) as any);
+    try {
+      const next = (await request.get(`${api}/next-prints`).expect(200)).body;
+      // Only the printing printer can take it; the others are offline, disabled or cancelled
+      expect(next).toEqual({ "1": [expect.objectContaining({ ref: "ORD-0040-1" })] });
+    } finally {
+      live.mockRestore();
+      farm.mockRestore();
+    }
   });
 
   it("passes the cursor, ignores repeats and older versions, and keeps references on amendment", async () => {
@@ -662,7 +783,9 @@ describe("Heartfelt website orders", () => {
         earlyPrint: { stage: "awaiting_print_approval", fileVersion: 1, approved: false },
       });
       const job = await jobs.findOneByOrFail({ id: early.jobId });
-      expect(job.statusReason).toMatch(/^Early print by .+: ORD-0043-2 at Awaiting Final Approval, file v1 \(not approved/);
+      expect(job.statusReason).toMatch(
+        /^Early print by .+: ORD-0043-2 at Awaiting Final Approval, file v1 \(not approved/,
+      );
       await request.post(`${api}/units/ORD-0043-2/print-early`).expect(400); // already queued
 
       // Never early: a ready unit (queue it), one without a file, or before design approval
@@ -678,7 +801,10 @@ describe("Heartfelt website orders", () => {
         expect.objectContaining({ level: "info", code: "early_print" }),
       ]);
       expect((await unit43("ORD-0043-3")).warnings).toEqual([
-        expect.objectContaining({ code: "printed_early", message: "Printed before Ready to Print (stage: Mesh + Texture Approved)" }),
+        expect.objectContaining({
+          code: "printed_early",
+          message: "Printed before Ready to Print (stage: Mesh + Texture Approved)",
+        }),
       ]);
     });
 

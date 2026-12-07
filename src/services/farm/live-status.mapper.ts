@@ -20,6 +20,8 @@ export interface LiveFilamentSlot {
   name: string | null;
   loaded: boolean;
   active: boolean;
+  /** The spool feeding the nozzle, also while idle (Bambu tray_now, Moonraker active toolhead) */
+  inNozzle: boolean;
   /** 0-100 when the printer reports it (Bambu AMS with RFID spools) */
   remainingPercent: number | null;
 }
@@ -115,6 +117,7 @@ export function mapMoonrakerStatus(status: Record<string, any>, meta?: Moonraker
         name: [vendor, type, sub].filter(Boolean).join(" ") || null,
         loaded,
         active: active && activeTool === i,
+        inNozzle: loaded && activeTool === i,
         remainingPercent: null,
       });
     });
@@ -187,6 +190,7 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
         name: tray.tray_sub_brands || tray.tray_type || null,
         loaded,
         active: active && trayNow === unitId * 4 + trayId,
+        inNozzle: loaded && trayNow === unitId * 4 + trayId,
         remainingPercent: loaded && typeof tray.remain === "number" && tray.remain >= 0 ? tray.remain : null,
       });
     }
@@ -200,6 +204,7 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
       name: p.vt_tray.tray_sub_brands || p.vt_tray.tray_type || null,
       loaded,
       active: active && (trayNow === 254 || (!p.ams?.ams?.length && loaded)),
+      inNozzle: loaded && (trayNow === 254 || !p.ams?.ams?.length),
       remainingPercent: null,
     });
   }

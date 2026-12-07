@@ -41,6 +41,7 @@ import { HeartfeltOrder, HeartfeltStatusEvent, HeartfeltSyncState, HeartfeltUnit
 import { AddHeartfeltOrders1796400000005 } from "@/migrations/1796400000005-AddHeartfeltOrders";
 import { AddHeartfeltStatusEvents1796400000006 } from "@/migrations/1796400000006-AddHeartfeltStatusEvents";
 import { AddHeartfeltPrintFix1796400000007 } from "@/migrations/1796400000007-AddHeartfeltPrintFix";
+import { AddPrinterSingleColour1796400000008 } from "@/migrations/1796400000008-AddPrinterSingleColour";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -100,6 +101,7 @@ export const AppDataSource = new DataSource({
     AddHeartfeltOrders1796400000005,
     AddHeartfeltStatusEvents1796400000006,
     AddHeartfeltPrintFix1796400000007,
+    AddPrinterSingleColour1796400000008,
   ],
   subscribers: [],
 });

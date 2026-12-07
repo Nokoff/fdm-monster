@@ -28,3 +28,19 @@ export function jobPrinterModel(metadata?: PrintJobMetadata | null): string | nu
   const model = (metadata as any).printerModel as string | null | undefined;
   return model?.trim() ? model.trim() : null;
 }
+
+/** Filaments a file actually uses (grams above zero); 1 when the file only reports a total or nothing. */
+export function jobColourCount(metadata?: PrintJobMetadata | null): number {
+  const grams = (metadata as any)?.filamentUsedGrams;
+  if (!Array.isArray(grams)) return 1;
+  return Math.max(1, grams.filter((g) => typeof g === "number" && g > 0).length);
+}
+
+/** Whether a farm-pool job fits a printer: same model, and one colour when the printer is kept for single colour. */
+export function poolJobFits(
+  metadata: PrintJobMetadata | null | undefined,
+  printer: { printerModel?: string | null; singleColour?: boolean },
+): boolean {
+  if (!printerModelMatches(jobPrinterModel(metadata), printer.printerModel)) return false;
+  return !printer.singleColour || jobColourCount(metadata) <= 1;
+}

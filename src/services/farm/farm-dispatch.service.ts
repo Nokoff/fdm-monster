@@ -10,7 +10,7 @@ import { PrintQueueService } from "@/services/print-queue.service";
 import { PrintJobService } from "@/services/orm/print-job.service";
 import { FileStorageService } from "@/services/file-storage.service";
 import { BadRequestException, NotFoundException } from "@/exceptions/runtime.exceptions";
-import { jobPrinterModel, printerModelMatches } from "./printer-model.util";
+import { poolJobFits } from "./printer-model.util";
 
 export const BUSY_STATUSES = ["PRINTING", "PAUSED"];
 
@@ -24,6 +24,7 @@ export interface FarmPrinterStatus {
   busy: boolean;
   bedClear: boolean;
   autoDispatch: boolean;
+  singleColour: boolean;
   printerModel: string | null;
   bedStateChangedAt: Date | null;
   bedStateReason: string | null;
@@ -101,10 +102,11 @@ export class FarmDispatchService {
 
   async updateSettings(
     printerId: number,
-    settings: { autoDispatch?: boolean; printerModel?: string | null },
+    settings: { autoDispatch?: boolean; singleColour?: boolean; printerModel?: string | null },
   ): Promise<PrinterFarmState> {
     const state = await this.getState(printerId);
     if (settings.autoDispatch !== undefined) state.autoDispatch = settings.autoDispatch;
+    if (settings.singleColour !== undefined) state.singleColour = settings.singleColour;
     if (settings.printerModel !== undefined) state.printerModel = settings.printerModel?.trim() || null;
     return this.stateRepository.save(state);
   }
@@ -141,7 +143,7 @@ export class FarmDispatchService {
       const busy = await this.isBusy(printer.id);
       const queuedJobs = await this.jobRepository.count({ where: { printerId: printer.id, status: "QUEUED" } });
       const matchingPoolJobs = pool.filter((j) =>
-        printerModelMatches(jobPrinterModel(j.metadata), state?.printerModel),
+        poolJobFits(j.metadata, { printerModel: state?.printerModel, singleColour: state?.singleColour }),
       ).length;
       const status: FarmPrinterStatus = {
         printerId: printer.id,
@@ -153,6 +155,7 @@ export class FarmDispatchService {
         busy,
         bedClear: state?.bedClear ?? false,
         autoDispatch: state?.autoDispatch ?? false,
+        singleColour: state?.singleColour ?? false,
         printerModel: state?.printerModel ?? null,
         bedStateChangedAt: state?.bedStateChangedAt ?? null,
         bedStateReason: state?.bedStateReason ?? null,
@@ -268,9 +271,7 @@ export class FarmDispatchService {
     let job = await this.printQueueService.getNextInQueue(state.printerId);
     if (!job) {
       source = "farm-pool";
-      job =
-        (await this.listPool()).find((j) => printerModelMatches(jobPrinterModel(j.metadata), state.printerModel)) ??
-        null;
+      job = (await this.listPool()).find((j) => poolJobFits(j.metadata, state)) ?? null;
       if (!job) return null;
       job.printerId = state.printerId;
       job.printerName = printer.name;

@@ -1,6 +1,7 @@
 import type { Repository } from "typeorm";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { CameraStream } from "@/entities";
+import { PrinterFarmState } from "@/entities/printer-farm-state.entity";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { LoggerService } from "@/handlers/logger";
 import { PrinterCache } from "@/state/printer.cache";
@@ -16,6 +17,8 @@ export interface LivePrinterDto extends LiveJob {
   name: string;
   printerType: number;
   enabled: boolean;
+  /** Kept for single-colour prints (Farm page); the Live card shows only the spool in the nozzle */
+  singleColour: boolean;
   online: boolean;
   error: string | null;
   camera: { id: number; sourceType: string; streamURL: string | null } | null;
@@ -42,6 +45,7 @@ const MOONRAKER_OBJECTS = [
 export class LiveStatusService {
   private readonly logger: LoggerService;
   private readonly cameraRepository: Repository<CameraStream>;
+  private readonly farmStateRepository: Repository<PrinterFarmState>;
   private readonly metaCache = new Map<string, { at: number; meta: MoonrakerFileMeta | null }>();
   requestTimeoutMs = 4000;
 
@@ -54,12 +58,16 @@ export class LiveStatusService {
   ) {
     this.logger = loggerFactory(LiveStatusService.name);
     this.cameraRepository = typeormService.getDataSource().getRepository(CameraStream);
+    this.farmStateRepository = typeormService.getDataSource().getRepository(PrinterFarmState);
   }
 
   async listLive(): Promise<LivePrinterDto[]> {
     const printers = await this.printerCache.listCachedPrinters(true);
     const cameras = await this.cameraRepository.find();
     const cameraByPrinter = new Map(cameras.filter((c) => c.printerId !== null).map((c) => [c.printerId!, c]));
+    const singleColour = new Set(
+      (await this.farmStateRepository.find({ where: { singleColour: true } })).map((s) => s.printerId),
+    );
 
     return Promise.all(
       printers.map(async (printer) => {
@@ -69,6 +77,7 @@ export class LiveStatusService {
           name: printer.name,
           printerType: printer.printerType,
           enabled: printer.enabled,
+          singleColour: singleColour.has(printer.id),
           camera: camera
             ? {
                 id: camera.id,

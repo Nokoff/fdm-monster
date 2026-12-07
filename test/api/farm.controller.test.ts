@@ -4,7 +4,12 @@ import { DITokens } from "@/container.tokens";
 import { FarmController } from "@/controllers/farm.controller";
 import { BambuType } from "@/services/printer-api.interface";
 import { PrintJob } from "@/entities/print-job.entity";
-import { normalizePrinterModel, printerModelMatches } from "@/services/farm/printer-model.util";
+import {
+  jobColourCount,
+  normalizePrinterModel,
+  poolJobFits,
+  printerModelMatches,
+} from "@/services/farm/printer-model.util";
 import type { PrintQueueService } from "@/services/print-queue.service";
 import type { PrinterCache } from "@/state/printer.cache";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
@@ -95,6 +100,24 @@ describe("printer model matching", () => {
   });
 });
 
+describe("single-colour printers", () => {
+  it("counts the filaments a file actually uses", () => {
+    expect(jobColourCount({ filamentUsedGrams: [12.5, 0, 3, 0] } as any)).toBe(2);
+    expect(jobColourCount({ filamentUsedGrams: [0, 8, 0, 0, 0, 0, 0, 0] } as any)).toBe(1);
+    expect(jobColourCount({ filamentUsedGrams: 20 } as any)).toBe(1);
+    expect(jobColourCount(null)).toBe(1);
+  });
+
+  it("only takes one-colour pool jobs on a single-colour printer", () => {
+    const twoColour = { printerModel: "Bambu Lab P1S", filamentUsedGrams: [10, 4] } as any;
+    expect(poolJobFits(twoColour, { printerModel: "P1S" })).toBe(true);
+    expect(poolJobFits(twoColour, { printerModel: "P1S", singleColour: true })).toBe(false);
+    expect(poolJobFits({ ...twoColour, filamentUsedGrams: [10, 0] }, { printerModel: "P1S", singleColour: true })).toBe(
+      true,
+    );
+  });
+});
+
 describe(FarmController.name, () => {
   it("lists printers with the reason they are not ready", async () => {
     const id = await createPrinter("Farm list printer");
@@ -131,6 +154,28 @@ describe(FarmController.name, () => {
     expect((await request.post(`${base}/dispatch`)).body).toEqual([]);
     const pool = (await request.get(`${base}/pool`)).body;
     expect(pool.map((j: any) => j.fileName)).toEqual(["x1c.gcode.3mf", "unknown.gcode"]);
+  });
+
+  it("skips multi-colour pool jobs for a single-colour printer", async () => {
+    const id = await createPrinter("Single colour A1");
+    await readyPrinter(id, "A1 mini");
+    await request.put(`${base}/printers/${id}`).send({ singleColour: true }).expect(200);
+    await addJob({
+      fileName: "two-colour.gcode.3mf",
+      queuePosition: 0,
+      metadata: { printerModel: "Bambu Lab A1 mini", filamentUsedGrams: [8, 3] } as any,
+    });
+    const one = await addJob({
+      fileName: "one-colour.gcode.3mf",
+      queuePosition: 1,
+      metadata: { printerModel: "Bambu Lab A1 mini", filamentUsedGrams: [0, 0, 11, 0] } as any,
+    });
+
+    const status = (await request.get(`${base}/printers`)).body.find((p: any) => p.printerId === id);
+    expect(status).toMatchObject({ singleColour: true, matchingPoolJobs: 1 });
+
+    const res = await request.post(`${base}/dispatch`).expect(200);
+    expect(res.body).toEqual([{ printerId: id, jobId: one.id, fileName: "one-colour.gcode.3mf", source: "farm-pool" }]);
   });
 
   it("prefers the printer's own queue over the farm pool", async () => {

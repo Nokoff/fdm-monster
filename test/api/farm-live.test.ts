@@ -94,6 +94,7 @@ describe("live status mapping", () => {
         name: "Generic PLA",
         loaded: true,
         active: false,
+        inNozzle: false,
         remainingPercent: null,
       },
       {
@@ -103,6 +104,7 @@ describe("live status mapping", () => {
         name: "Generic PLA",
         loaded: true,
         active: false,
+        inNozzle: false,
         remainingPercent: null,
       },
       {
@@ -112,6 +114,7 @@ describe("live status mapping", () => {
         name: "Generic PLA",
         loaded: true,
         active: true,
+        inNozzle: true,
         remainingPercent: null,
       },
       {
@@ -121,6 +124,7 @@ describe("live status mapping", () => {
         name: "Generic PLA",
         loaded: false,
         active: false,
+        inNozzle: false,
         remainingPercent: null,
       },
     ]);
@@ -131,6 +135,7 @@ describe("live status mapping", () => {
     const idle = mapMoonrakerStatus({ ...u1Status, print_stats: { state: "standby", filename: "" } });
     expect(idle).toMatchObject({ state: "idle", fileName: null, progress: null, remainingSeconds: null });
     expect(idle.filaments.every((f) => !f.active)).toBe(true);
+    expect(idle.filaments.filter((f) => f.inNozzle).map((f) => f.label)).toEqual(["T2"]);
   });
 
   it("maps a Bambu P1S with AMS trays", () => {
@@ -151,6 +156,7 @@ describe("live status mapping", () => {
         name: "PLA Basic",
         loaded: true,
         active: false,
+        inNozzle: false,
         remainingPercent: 80,
       },
       {
@@ -160,10 +166,29 @@ describe("live status mapping", () => {
         name: "PETG",
         loaded: true,
         active: true,
+        inNozzle: true,
         remainingPercent: null,
       },
-      { label: "AMS 1·3", color: null, type: null, name: null, loaded: false, active: false, remainingPercent: null },
-      { label: "AMS 1·4", color: null, type: "PLA", name: "PLA", loaded: true, active: false, remainingPercent: null },
+      {
+        label: "AMS 1·3",
+        color: null,
+        type: null,
+        name: null,
+        loaded: false,
+        active: false,
+        inNozzle: false,
+        remainingPercent: null,
+      },
+      {
+        label: "AMS 1·4",
+        color: null,
+        type: "PLA",
+        name: "PLA",
+        loaded: true,
+        active: false,
+        inNozzle: false,
+        remainingPercent: null,
+      },
     ]);
     expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE" }).state).toBe("paused");
     expect(mapBambuState({ ...p1sState, chamber_temper: 5 }).temperatures.map((t) => t.name)).toEqual([
@@ -172,6 +197,14 @@ describe("live status mapping", () => {
     ]);
     expect(mapBambuState({ ...p1sState, chamber_temper: 38 }).temperatures.map((t) => t.name)).toContain("Chamber");
     expect(mapBambuState(null).state).toBe("offline");
+  });
+
+  it("keeps the AMS tray in the nozzle while idle", () => {
+    const idle = mapBambuState({ ...p1sState, gcode_state: "IDLE" });
+    expect(idle.filaments.every((f) => !f.active)).toBe(true);
+    expect(idle.filaments.filter((f) => f.inNozzle).map((f) => f.label)).toEqual(["AMS 1·2"]);
+    const unloaded = mapBambuState({ ...p1sState, gcode_state: "IDLE", ams: { ...p1sState.ams, tray_now: "255" } });
+    expect(unloaded.filaments.some((f) => f.inNozzle)).toBe(false);
   });
 
   it("shows the external spool when there is no AMS", () => {
@@ -184,6 +217,7 @@ describe("live status mapping", () => {
         name: "PLA",
         loaded: true,
         active: false,
+        inNozzle: true,
         remainingPercent: null,
       },
     ]);
@@ -235,6 +269,7 @@ describe("GET /farm/live", () => {
     const u1 = live.find((p: any) => p.printerId === created.body.id);
     expect(u1).toMatchObject({
       name: "U1 live",
+      singleColour: false,
       online: true,
       state: "printing",
       progress: 68,
@@ -242,6 +277,13 @@ describe("GET /farm/live", () => {
       camera: null,
     });
     expect(u1.filaments).toHaveLength(4);
+
+    await request
+      .put(`${AppConstants.apiRoute}/farm/printers/${created.body.id}`)
+      .send({ singleColour: true })
+      .expect(200);
+    const after = (await request.get(`${AppConstants.apiRoute}/farm/live`).expect(200)).body;
+    expect(after.find((p: any) => p.printerId === created.body.id).singleColour).toBe(true);
 
     const thumb = await request.get(`${AppConstants.apiRoute}/farm/live/${created.body.id}/thumbnail`).expect(200);
     expect(thumb.headers["content-type"]).toBe("image/png");

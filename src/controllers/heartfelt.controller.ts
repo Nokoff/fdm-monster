@@ -7,16 +7,12 @@ import { ROLES } from "@/constants/authorization.constants";
 import { validateInput } from "@/handlers/validators";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
-import {
-  suggestNextPrints,
-  suggestPrinters,
-  type NextPrintCandidate,
-  type NextPrintSuggestion,
-} from "@/services/heartfelt/printer-suggestion";
+import { assignNextPrints, suggestPrinters, type NextPrintCandidate } from "@/services/heartfelt/printer-suggestion";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FileStorageService } from "@/services/file-storage.service";
 import { NotFoundException } from "@/exceptions/runtime.exceptions";
+import { readPreviewImage } from "@/services/heartfelt/unit-thumbnail.util";
 import { existsSync } from "node:fs";
 
 const refParam = z.object({ ref: z.string().regex(/^ORD-\d+-\d+$/, "Expected a unit reference like ORD-0040-1") });
@@ -126,6 +122,23 @@ export class HeartfeltController {
     res.download(path, /\.(3mf|gcode|bgcode)$/i.test(name) ? name : `${name}.3mf`);
   }
 
+  /** Small picture of the model for the Live page's "Print next" suggestions */
+  @GET()
+  @route("/units/:ref/thumbnail")
+  async thumbnail(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const unit = await this.heartfeltSyncService.getUnit(ref);
+    if (!unit.fileStorageId) throw new NotFoundException(`${ref} has no downloaded print file yet`);
+    let image = readPreviewImage(this.fileStorageService.getFilePath(unit.fileStorageId));
+    if (!image) {
+      // Plain G-code is not a zip: use the thumbnail saved when the file was downloaded
+      const body = await this.fileStorageService.getThumbnail(unit.fileStorageId, 0);
+      if (body) image = { contentType: body[0] === 0xff ? "image/jpeg" : "image/png", body };
+    }
+    if (!image) throw new NotFoundException(`The print file of ${ref} has no picture`);
+    res.type(image.contentType).send(image.body);
+  }
+
   @GET()
   @route("/units/:ref/suggestions")
   async suggestions(req: Request, res: Response) {
@@ -149,6 +162,7 @@ export class HeartfeltController {
           remainingSeconds: p.remainingSeconds,
           printerModel: farmById.get(p.printerId)?.printerModel ?? null,
           bedClear: farmById.get(p.printerId)?.bedClear ?? false,
+          singleColour: farmById.get(p.printerId)?.singleColour ?? false,
           loaded: p.filaments,
         })),
         palette,
@@ -157,8 +171,9 @@ export class HeartfeltController {
   }
 
   /**
-   * For every printer that is free or finished: the website units best worth printing on it next, by how many
-   * of the colours it already has loaded. Keyed by printer id.
+   * For every enabled, online printer that is printing, paused, finished or idle: the one website unit to print
+   * on it next, by how many of the colours it already has loaded. No two printers get the same unit.
+   * Keyed by printer id.
    */
   @GET()
   @route("/next-prints")
@@ -172,6 +187,14 @@ export class HeartfeltController {
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
     // Units already on a printer (including one that just finished and is not marked printed yet)
     const onPrinter = new Set(live.flatMap((p) => p.order?.units.map((u) => u.ref) ?? []));
+    // Orders with a unit printed, queued or on a printer: their other units come first
+    const started = new Set(live.flatMap((p) => (p.order ? [p.order.orderNumber] : [])));
+    for (const o of orders) {
+      const begun = o.units.some(
+        (u) => u.printStatus === "printed" || ["QUEUED", "PRINTING", "PAUSED"].includes(u.jobStatus ?? ""),
+      );
+      if (begun) started.add(o.number);
+    }
     const candidates: NextPrintCandidate[] = orders
       .filter((o) => o.status === "paid")
       .flatMap((o) =>
@@ -195,28 +218,28 @@ export class HeartfeltController {
             needsSlicing: u.printFile?.kind === "project",
             printerModel: u.printerModel,
             filaments: u.filaments,
+            orderStarted: started.has(o.number),
           })),
       );
-    const result: Record<number, NextPrintSuggestion[]> = {};
-    for (const p of live) {
-      if (!p.enabled || !p.online || ["printing", "paused"].includes(p.state)) continue;
-      result[p.printerId] = suggestNextPrints(
-        {
-          printerId: p.printerId,
-          name: p.name,
-          enabled: p.enabled,
-          online: p.online,
-          state: p.state,
-          remainingSeconds: p.remainingSeconds,
-          printerModel: farmById.get(p.printerId)?.printerModel ?? null,
-          bedClear: farmById.get(p.printerId)?.bedClear ?? false,
-          loaded: p.filaments,
-        },
-        candidates,
-        palette,
-      );
-    }
-    res.send(result);
+    const assigned = assignNextPrints(
+      live.map((p) => ({
+        printerId: p.printerId,
+        name: p.name,
+        enabled: p.enabled,
+        online: p.online,
+        state: p.state,
+        remainingSeconds: p.remainingSeconds,
+        printerModel: farmById.get(p.printerId)?.printerModel ?? null,
+        bedClear: farmById.get(p.printerId)?.bedClear ?? false,
+        singleColour: farmById.get(p.printerId)?.singleColour ?? false,
+        loaded: p.filaments,
+        currentOrder: p.order?.orderNumber ?? null,
+      })),
+      candidates,
+      palette,
+    );
+    // A list per printer, as the client expects; it holds that printer's one unit
+    res.send(Object.fromEntries(Object.entries(assigned).map(([printerId, s]) => [printerId, [s]])));
   }
 
   private async unitDto(ref: string) {

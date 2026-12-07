@@ -12,6 +12,8 @@ export interface SuggestionPrinter {
   /** Model configured on the Farm page */
   printerModel: string | null;
   bedClear: boolean;
+  /** Set on the Farm page: only single-colour prints, whatever the AMS or toolheads hold */
+  singleColour?: boolean;
   loaded: { label: string; color: string | null; type: string | null; loaded: boolean }[];
 }
 
@@ -43,6 +45,8 @@ export interface NextPrintCandidate extends SuggestionUnit {
   operationsUrl: string | null;
   /** The print file is an unsliced project that must be sliced before it can print */
   needsSlicing: boolean;
+  /** Another unit of this order is already printed, queued or on a printer */
+  orderStarted?: boolean;
 }
 
 export interface NextPrintSuggestion {
@@ -58,46 +62,66 @@ export interface NextPrintSuggestion {
   missing: { color: string; type: string | null; paletteName: string | null }[];
 }
 
+const BUSY = ["printing", "paused"];
+/** States whose Live card shows a next print. Any other printer must not take a unit it would hide. */
+const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle"];
+
 /**
- * Farm fork: for a printer that is about to be free, picks the units to print next. The fewest spool swaps win
- * (a unit whose colours are already loaded costs nothing), then the earliest ship-by date.
+ * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Units of orders already
+ * started go first, including orders started by an earlier pick here, so an order's units print together. Within that,
+ * every printer and unit pairing is scored as in suggestPrinters (spool swaps and the wait until the printer is free)
+ * and the best is taken first. Equal scores go to the earliest ship-by date, then to a printer already on that order.
+ * A printer is left out when no unit it can print is left. Keyed by printer id.
  */
-export function suggestNextPrints(
-  printer: SuggestionPrinter,
+export function assignNextPrints(
+  printers: (SuggestionPrinter & { currentOrder?: string | null })[],
   candidates: NextPrintCandidate[],
   palette: { name: string; hex: string }[] = [],
-  limit = 3,
-): NextPrintSuggestion[] {
-  return candidates
-    .flatMap((c): NextPrintSuggestion[] => {
-      const [s] = suggestPrinters(c, [printer], palette);
-      if (!s?.suitable) return [];
-      return [
-        {
-          ref: c.ref,
-          orderNumber: c.orderNumber,
-          customerName: c.customerName,
-          itemName: c.itemName,
-          shipBy: c.shipBy,
-          operationsUrl: c.operationsUrl,
-          needsSlicing: c.needsSlicing,
-          matchedColours: s.matchedColours,
-          neededColours: s.neededColours,
-          missing: s.missing,
-        },
-      ];
-    })
-    .sort(
-      (a, b) =>
-        a.missing.length - b.missing.length ||
-        (a.shipBy ?? "9999").localeCompare(b.shipBy ?? "9999") ||
-        a.orderNumber.localeCompare(b.orderNumber) ||
-        a.ref.localeCompare(b.ref),
-    )
-    .slice(0, limit);
-}
+): Record<number, NextPrintSuggestion> {
+  const takers = printers.filter((p) => p.online && TAKES_NEXT_PRINT.includes(p.state));
+  const currentOrder = new Map(takers.map((p) => [p.printerId, p.currentOrder]));
+  const pairs = candidates.flatMap((unit) =>
+    suggestPrinters(unit, takers, palette)
+      .filter((fit) => fit.suitable)
+      .map((fit) => ({ unit, fit, sameOrder: currentOrder.get(fit.printerId) === unit.orderNumber })),
+  );
+  // A printer with few units to choose from wins a tie, so it is not left with nothing
+  const choices = new Map<number, number>();
+  for (const { fit } of pairs) choices.set(fit.printerId, (choices.get(fit.printerId) ?? 0) + 1);
+  const started = new Set(candidates.filter((c) => c.orderStarted).map((c) => c.orderNumber));
+  const rank = (a: (typeof pairs)[number], b: (typeof pairs)[number]) =>
+    Number(started.has(b.unit.orderNumber)) - Number(started.has(a.unit.orderNumber)) ||
+    a.fit.score - b.fit.score ||
+    (a.unit.shipBy ?? "9999").localeCompare(b.unit.shipBy ?? "9999") ||
+    a.unit.orderNumber.localeCompare(b.unit.orderNumber) ||
+    Number(b.sameOrder) - Number(a.sameOrder) ||
+    a.unit.ref.localeCompare(b.unit.ref) ||
+    choices.get(a.fit.printerId)! - choices.get(b.fit.printerId)! ||
+    a.fit.printerId - b.fit.printerId;
 
-const BUSY = ["printing", "paused"];
+  const result: Record<number, NextPrintSuggestion> = {};
+  const taken = new Set<string>();
+  // Ranked again after each pick: it can make that unit's order a started one
+  for (;;) {
+    const [best] = pairs.filter((x) => !result[x.fit.printerId] && !taken.has(x.unit.ref)).sort(rank);
+    if (!best) return result;
+    const { unit, fit } = best;
+    taken.add(unit.ref);
+    started.add(unit.orderNumber);
+    result[fit.printerId] = {
+      ref: unit.ref,
+      orderNumber: unit.orderNumber,
+      customerName: unit.customerName,
+      itemName: unit.itemName,
+      shipBy: unit.shipBy,
+      operationsUrl: unit.operationsUrl,
+      needsSlicing: unit.needsSlicing,
+      matchedColours: fit.matchedColours,
+      neededColours: fit.neededColours,
+      missing: fit.missing,
+    };
+  }
+}
 
 function minutes(s: number) {
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
@@ -157,7 +181,12 @@ export function suggestPrinters(
               .join(", ")}`,
           );
       }
-      if (p.loaded.length && distinct.length > p.loaded.length) {
+      if (p.singleColour) {
+        if (distinct.length > 1) {
+          suitable = false;
+          reasons.push(`Uses ${distinct.length} colours, this printer is kept for single-colour prints`);
+        }
+      } else if (p.loaded.length && distinct.length > p.loaded.length) {
         suitable = false;
         reasons.push(`Uses ${distinct.length} colours, printer holds ${p.loaded.length}`);
       }

@@ -20,6 +20,10 @@ export class PrinterFarmState {
   @Column({ default: false })
   autoDispatch: boolean;
 
+  /** Only offered single-colour prints, even when an AMS or several toolheads are fitted */
+  @Column({ default: false })
+  singleColour: boolean;
+
   /** Slicer printer model this printer accepts from the farm pool, e.g. "Bambu Lab P1S" or "Snapmaker U1" */
   @Column({ type: "varchar", nullable: true })
   printerModel: string | null;
