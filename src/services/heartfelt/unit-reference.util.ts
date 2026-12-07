@@ -3,6 +3,8 @@
  *
  * - New names start with one or more unit references: "ORD-0040-1 ORD-0040-2 Figurine_PLA_3h10m.gcode"
  * - Production labels still in use look like "0040 - 3. Amahle (2).gcode.3mf": order 0040, label 3
+ * - A figurine's base starts with "BASE": "BASE ORD-0040-1.gcode". It links to the order only, never to a unit, so
+ *   printing a base is not reported to the website as a print of the figurine
  */
 
 export interface UnitRefParts {
@@ -21,6 +23,7 @@ export interface FileNameMatch {
 const REF_PATTERN = /ORD-(\d+)-(\d+)/g;
 const LEGACY_PATTERN = /^\s*(\d{2,})\s*-\s*(\d+)\s*[.)]/;
 const LEGACY_ORDER_ONLY = /^\s*(\d{2,})\s*-\s/;
+const BASE_PREFIX = /^\s*base[\s_-]+/i;
 
 /** "0040" and "40" are the same order */
 export function sameOrderNumber(a: string | number, b: string | number): boolean {
@@ -36,7 +39,14 @@ export function formatUnitRef(orderNumber: string, seq: number): string {
 
 export function parseFileName(fileName?: string | null): FileNameMatch {
   if (!fileName) return { refs: [], legacy: null };
-  const base = fileName.split(/[\\/]/).pop() ?? fileName;
+  const name = fileName.split(/[\\/]/).pop() ?? fileName;
+  if (!BASE_PREFIX.test(name)) return parseName(name);
+  const { refs, legacy } = parseName(name.replace(BASE_PREFIX, ""));
+  const order = refs[0]?.order ?? legacy?.order;
+  return { refs: [], legacy: order ? { order, labelSeq: null } : null };
+}
+
+function parseName(base: string): FileNameMatch {
   const refs: UnitRefParts[] = [];
   const seen = new Set<string>();
   for (const m of base.matchAll(REF_PATTERN)) {

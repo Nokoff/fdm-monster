@@ -48,8 +48,14 @@ export interface UnitWebsiteStatus {
   ignored: string | null;
 }
 
-/** The stage a status event should leave a unit at */
-export const EXPECTED_STAGE_AFTER: Record<string, string> = { printing: "printing", printed: "qa" };
+/**
+ * The stages a status event may leave a unit at, earliest first. A print goes on to printing_base, or straight to qa
+ * when the unit has no base step (the payload does not say which); a unit already at printing_base stays there.
+ */
+export const EXPECTED_STAGE_AFTER: Record<string, string[]> = {
+  printing: ["printing", "printing_base"],
+  printed: ["printing_base", "qa"],
+};
 
 export interface FlushResult {
   sent: number;
@@ -190,10 +196,10 @@ export class HeartfeltStatusService {
             this.logger.log(
               `Website accepted ${ev.status} for ${ev.unitRef} without applying it (${reply.ignored ?? "duplicate"})`,
             );
-          } else if (expected && reply.stage && reply.stage !== expected) {
+          } else if (expected && reply.stage && !expected.includes(reply.stage)) {
             result.stageMismatch++;
             this.logger.warn(
-              `Website kept ${ev.unitRef} at ${reply.stage} after the ${ev.status} event (expected ${expected})`,
+              `Website kept ${ev.unitRef} at ${reply.stage} after the ${ev.status} event (expected ${expected.join(" or ")})`,
             );
           }
         } else {

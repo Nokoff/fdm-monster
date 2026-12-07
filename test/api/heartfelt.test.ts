@@ -41,6 +41,17 @@ describe("unit references in file names", () => {
     expect(parseFileName(null)).toEqual({ refs: [], legacy: null });
   });
 
+  it("links a base file to its order only, never to a unit", () => {
+    const order = { refs: [], legacy: { order: "0040", labelSeq: null } };
+    expect(parseFileName("BASE ORD-0040-1.gcode.3mf")).toEqual(order);
+    expect(parseFileName("gcodes/base_ORD-0040-1 ORD-0040-2_PLA_1h2m.gcode")).toEqual(order);
+    expect(parseFileName("Base - 0040 - 1. Amahle.gcode.3mf")).toEqual(order);
+    expect(parseFileName("BASE.gcode")).toEqual({ refs: [], legacy: null });
+    // Only a leading word counts: "base" in a name or a longer word is still the figurine
+    expect(parseFileName("ORD-0040-1 Home Base.gcode").refs.map((r) => r.seq)).toEqual([1]);
+    expect(parseFileName("Baseball ORD-0040-1.gcode").refs.map((r) => r.seq)).toEqual([1]);
+  });
+
   it("compares order numbers regardless of padding and builds safe storage names", () => {
     expect(sameOrderNumber("0040", "40")).toBe(true);
     expect(sameOrderNumber("0040", "0041")).toBe(false);
@@ -819,6 +830,103 @@ describe("Heartfelt website orders", () => {
         "The website kept this unit at Mesh + Texture Approved after the printed event",
       );
       keepStage.clear();
+    });
+  });
+
+  describe("printing base", () => {
+    const order44 = (version: number, units: any[]) => ({ ...order(version, units), id: "hc_0044", number: "0044" });
+    const get44 = async () =>
+      (await request.get(`${api}/orders`).expect(200)).body.find((o: any) => o.id === "hc_0044");
+    const unit44 = async (ref: string) => (await get44()).units.find((u: any) => u.ref === ref);
+    const poll = async (version: number, stages: string[]) => {
+      orders = [
+        order44(
+          version,
+          stages.map((stage, i) =>
+            unit(`ORD-0044-${i + 1}`, i + 1, stage, i === 0 ? printFile("new", { version: 1 }) : undefined),
+          ),
+        ),
+      ];
+      await request.post(`${api}/sync`).expect(200);
+    };
+    const fileName = (seq: number) => `ORD-0044-${seq} Thandi M.gcode.3mf`;
+    const track = (state: string, seqs: number[]) =>
+      sync.trackPrints(seqs.map((seq) => ({ printerId: 20 + seq, state, fileName: fileName(seq) })));
+    const messages = async (ref: string) => (await unit44(ref)).warnings.map((w: any) => w.message);
+    afterEach(() => keepStage.clear());
+
+    it("takes printing → printing_base as progress: printed, no cancelled job, no warning", async () => {
+      linkValid = "new";
+      await poll(1, ["ready_for_print"]);
+      const queued = (await request.post(`${api}/units/ORD-0044-1/queue`).expect(200)).body;
+      await poll(2, ["printing"]);
+      await poll(3, ["printing_base"]);
+
+      expect((await jobs.findOneByOrFail({ id: queued.jobId })).status).toBe("QUEUED");
+      expect(await unit44("ORD-0044-1")).toMatchObject({ stage: "printing_base", printStatus: null, warnings: [] });
+      expect((await get44()).progress).toMatchObject({ units: 1, printed: 1 });
+
+      // Printed already: never an early print, and not Ready to Print
+      const early = await request.post(`${api}/units/ORD-0044-1/print-early`).expect(400);
+      expect(JSON.stringify(early.body)).toContain("is at Printing Base; use a reprint, not an early print");
+      const again = await request.post(`${api}/units/ORD-0044-1/queue`).expect(400);
+      expect(JSON.stringify(again.body)).toContain("is at Printing Base; only Ready to Print");
+    });
+
+    it("accepts printing_base or qa after a print, and still flags a unit left at printing", async () => {
+      await statusService.flush(); // events from the earlier tests
+      const ready = ["printing_base", "ready_for_print", "ready_for_print", "ready_for_print"];
+      await poll(4, ready);
+
+      await track("printing", [2, 3, 4]);
+      // A print of a unit the website already has at printing_base is left there
+      keepStage.set("ORD-0044-2", "printing_base");
+      expect(await statusService.flush()).toMatchObject({ sent: 3, stageMismatch: 0 });
+      expect(await messages("ORD-0044-2")).toEqual([]);
+
+      keepStage.set("ORD-0044-3", "qa");
+      keepStage.set("ORD-0044-4", "printing");
+      await track("complete", [2, 3, 4]);
+      expect(await statusService.flush()).toMatchObject({ sent: 3, stageMismatch: 1 });
+      expect(await messages("ORD-0044-2")).toEqual([]);
+      expect(await messages("ORD-0044-3")).toEqual([]);
+      expect(await messages("ORD-0044-4")).toEqual(["The website kept this unit at Printing after the printed event"]);
+
+      // Later polls: flagged while the website still shows the unit printing, not once it has moved on
+      await events.update({ orderId: "hc_0044" }, { sentAt: new Date(Date.now() - 10 * 60_000) });
+      await poll(5, ["printing_base", "printing", "qa", "printing"]);
+      expect(await messages("ORD-0044-2")).toEqual([
+        "The website still shows this unit at Printing after the printed event",
+      ]);
+      await poll(6, ["printing_base", "printing_base", "qa", "printing"]);
+      expect(await messages("ORD-0044-2")).toEqual([]);
+      expect(await messages("ORD-0044-3")).toEqual([]);
+    });
+
+    it("drops the printed-before-Ready-to-Print warning once the figurine is at printing_base", async () => {
+      const stages = ["printing_base", "printing_base", "qa", "qa", "design_approved"];
+      await poll(7, stages);
+      await track("printing", [5]);
+      expect((await unit44("ORD-0044-5")).warnings.map((w: any) => w.code)).toEqual(["printed_early"]);
+      await poll(8, [...stages.slice(0, 4), "printing_base"]);
+      expect((await unit44("ORD-0044-5")).warnings).toEqual([]);
+    });
+
+    it("reports nothing for a base print, whether it finishes or fails", async () => {
+      const before = await events.count();
+      const unitBefore = await unit44("ORD-0044-1");
+      const base = "BASE ORD-0044-1.gcode.3mf";
+      for (const state of ["printing", "complete", "printing", "error"]) {
+        expect(await sync.trackPrints([{ printerId: 30, state, fileName: base }])).toEqual([]);
+      }
+      expect(await events.count()).toBe(before);
+      expect(await unit44("ORD-0044-1")).toEqual(unitBefore);
+      // The printer's card still names the order
+      expect(await sync.describeFile(base, "printing")).toMatchObject({
+        orderNumber: "0044",
+        matchedBy: "order",
+        units: [],
+      });
     });
   });
 });

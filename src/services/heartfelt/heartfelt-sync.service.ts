@@ -40,6 +40,8 @@ export const PRINTABLE_STAGE = "ready_for_print";
 export const PRINT_FIX_STAGE = "print_fix";
 /** Stages an admin may start early, before Ready to Print */
 export const EARLY_PRINT_STAGES = ["design_approved", "awaiting_print_approval"];
+/** Stages where the figurine itself has printed (at printing_base only its base is still to print) */
+export const PRINTED_STAGES = ["printing_base", "qa", "completed"];
 /** Workflow order, used for sorting and display (old stages slot in before design_approved) */
 export const STAGE_ORDER = [
   "awaiting_design",
@@ -54,6 +56,7 @@ export const STAGE_ORDER = [
   "print_fix",
   "ready_for_print",
   "printing",
+  "printing_base",
   "qa",
   "completed",
 ];
@@ -69,6 +72,7 @@ export const STAGE_LABELS: Record<string, string> = {
   print_fix: "Waiting for print fix",
   ready_for_print: "Ready to Print",
   printing: "Printing",
+  printing_base: "Printing Base",
   qa: "Assembly and QA",
   completed: "Completed",
 };
@@ -629,7 +633,7 @@ export class HeartfeltSyncService {
           ? `${ref} is waiting for a print fix: its file is known to need fixing`
           : u.stage === PRINTABLE_STAGE
             ? `${ref} is already Ready to Print; queue it normally`
-            : ["qa", "completed"].includes(u.stage)
+            : PRINTED_STAGES.includes(u.stage)
               ? `${ref} is at ${stageLabel(u.stage)}; use a reprint, not an early print`
               : `${ref} is at ${stageLabel(u.stage)}; only Mesh + Texture Approved or Awaiting Final Approval units can be printed early`,
       );
@@ -795,7 +799,7 @@ export class HeartfeltSyncService {
     const warnings: UnitWarning[] = [];
     if (u.removed) return warnings;
     const printing = !!ctx.live || u.printStatus === "printing";
-    const done = ["qa", "completed"].includes(u.stage);
+    const done = PRINTED_STAGES.includes(u.stage);
 
     if (u.stage === PRINT_FIX_STAGE && printing) {
       warnings.push({
@@ -855,8 +859,8 @@ export class HeartfeltSyncService {
         !!ctx.lastPollAt &&
         Number.isFinite(sentAt) &&
         new Date(ctx.lastPollAt).getTime() - sentAt > STAGE_CHECK_GRACE_MS;
-      const replied = w.stage && w.stage !== expected ? w.stage : null;
-      const polled = polledSince && stageIndex(u.stage) < stageIndex(expected) ? u.stage : null;
+      const replied = w.stage && !expected.includes(w.stage) ? w.stage : null;
+      const polled = polledSince && stageIndex(u.stage) < stageIndex(expected[0]) ? u.stage : null;
       const kept = replied ?? polled;
       if (kept) {
         warnings.push({
@@ -997,8 +1001,7 @@ export class HeartfeltSyncService {
         units: counted.length,
         ready: counted.filter((u) => u.fileState === "ready").length,
         printing: counted.filter((u) => u.printStatus === "printing").length,
-        printed: counted.filter((u) => u.printStatus === "printed" || u.stage === "qa" || u.stage === "completed")
-          .length,
+        printed: counted.filter((u) => u.printStatus === "printed" || PRINTED_STAGES.includes(u.stage)).length,
       },
     };
   }
