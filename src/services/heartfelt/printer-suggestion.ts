@@ -41,6 +41,8 @@ export interface NextPrintCandidate extends SuggestionUnit {
   itemName: string | null;
   shipBy: string | null;
   operationsUrl: string | null;
+  /** The print file is an unsliced project that must be sliced before it can print */
+  needsSlicing: boolean;
 }
 
 export interface NextPrintSuggestion {
@@ -50,6 +52,7 @@ export interface NextPrintSuggestion {
   itemName: string | null;
   shipBy: string | null;
   operationsUrl: string | null;
+  needsSlicing: boolean;
   matchedColours: number;
   neededColours: number;
   missing: { color: string; type: string | null; paletteName: string | null }[];
@@ -77,6 +80,7 @@ export function suggestNextPrints(
           itemName: c.itemName,
           shipBy: c.shipBy,
           operationsUrl: c.operationsUrl,
+          needsSlicing: c.needsSlicing,
           matchedColours: s.matchedColours,
           neededColours: s.neededColours,
           missing: s.missing,

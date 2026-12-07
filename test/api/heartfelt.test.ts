@@ -132,6 +132,7 @@ describe("printer suggestions", () => {
       itemName: null,
       shipBy,
       operationsUrl: null,
+      needsSlicing: ref === "ORD-0002-1",
       printerModel,
       filaments: colours.map((color, i) => ({ slot: i + 1, color, type: "PLA", grams: 1 })),
     });
@@ -149,7 +150,8 @@ describe("printer suggestions", () => {
       3,
     );
     expect(ranked.map((r) => r.ref)).toEqual(["ORD-0003-1", "ORD-0002-1", "ORD-0001-1"]);
-    expect(ranked[0]).toMatchObject({ matchedColours: 2, neededColours: 2, missing: [] });
+    expect(ranked[0]).toMatchObject({ matchedColours: 2, neededColours: 2, missing: [], needsSlicing: false });
+    expect(ranked[1].needsSlicing).toBe(true);
     expect(ranked[2]).toMatchObject({ matchedColours: 2, neededColours: 3 });
     expect(ranked[2].missing).toEqual([{ color: "#1E88E5", type: "PLA", paletteName: null }]);
   });
@@ -393,7 +395,7 @@ describe("Heartfelt website orders", () => {
     expect(await sync.describeFile("ORD-40-4 Thandi M.gcode")).toMatchObject({
       orderNumber: "0040",
       matchedBy: "ref",
-      units: [{ ref: "ORD-0040-4" }],
+      units: [{ ref: "ORD-0040-4", operationsUrl: "https://shop.test/operations/items/ORD-0040-4" }],
     });
     // Production label 2 is now ORD-0040-4 after the amendment
     expect((await sync.describeFile("0040 - 2. Amahle.gcode.3mf"))?.units.map((u) => u.ref)).toEqual(["ORD-0040-4"]);

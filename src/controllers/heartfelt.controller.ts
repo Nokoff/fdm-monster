@@ -178,6 +178,7 @@ export class HeartfeltController {
             itemName: u.itemName,
             shipBy: o.shipBy,
             operationsUrl: u.operationsUrl,
+            needsSlicing: u.printFile?.kind === "project",
             printerModel: u.printerModel,
             filaments: u.filaments,
           })),

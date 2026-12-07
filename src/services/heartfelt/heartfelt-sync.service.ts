@@ -127,7 +127,27 @@ export interface FileOrderMatch {
   customerName: string;
   shipBy: string | null;
   matchedBy: "ref" | "label" | "order";
-  units: { ref: string; itemName: string | null; stage: string; personalisation: Record<string, unknown> | null }[];
+  units: {
+    ref: string;
+    itemName: string | null;
+    stage: string;
+    personalisation: Record<string, unknown> | null;
+    operationsUrl: string | null;
+  }[];
+}
+
+/** unit ref -> the website's Operations page for it (https links only), read from an order's stored payload */
+export function operationsUrlsFrom(payload: Record<string, any> | null | undefined): Map<string, string> {
+  const urls = new Map<string, string>();
+  for (const item of Array.isArray(payload?.items) ? payload.items : []) {
+    for (const unit of Array.isArray(item?.units) ? item.units : []) {
+      const url = unit?.operations_url;
+      if (typeof unit?.ref === "string" && typeof url === "string" && /^https:\/\//i.test(url)) {
+        urls.set(unit.ref, url);
+      }
+    }
+  }
+  return urls;
 }
 
 export interface LivePrintSample {
@@ -562,6 +582,7 @@ export class HeartfeltSyncService {
   async describeFile(fileName?: string | null): Promise<FileOrderMatch | null> {
     const m = await this.matchFileName(fileName);
     if (!m) return null;
+    const operationsUrls = operationsUrlsFrom(m.order.payload);
     return {
       orderId: m.order.id,
       orderNumber: m.order.number,
@@ -573,6 +594,7 @@ export class HeartfeltSyncService {
         itemName: u.itemName,
         stage: u.stage,
         personalisation: u.personalisation,
+        operationsUrl: operationsUrls.get(u.ref) ?? null,
       })),
     };
   }
@@ -641,18 +663,7 @@ export class HeartfeltSyncService {
     website: Map<string, UnitWebsiteStatus>,
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
-    const operationsUrls = new Map<string, string>();
-    for (const item of Array.isArray(o.payload?.items) ? o.payload.items : []) {
-      for (const unit of Array.isArray(item?.units) ? item.units : []) {
-        if (
-          typeof unit?.ref === "string" &&
-          typeof unit.operations_url === "string" &&
-          /^https:\/\//i.test(unit.operations_url)
-        ) {
-          operationsUrls.set(unit.ref, unit.operations_url);
-        }
-      }
-    }
+    const operationsUrls = operationsUrlsFrom(o.payload);
     const units = [...o.units]
       .sort((a, b) => (a.labelSeq ?? 999) - (b.labelSeq ?? 999) || a.ref.localeCompare(b.ref))
       .map((u): HeartfeltUnitDto => {
