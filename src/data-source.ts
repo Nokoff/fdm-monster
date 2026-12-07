@@ -40,6 +40,7 @@ import { AddFarmOrders1796400000004 } from "@/migrations/1796400000004-AddFarmOr
 import { HeartfeltOrder, HeartfeltStatusEvent, HeartfeltSyncState, HeartfeltUnit } from "@/entities/heartfelt.entity";
 import { AddHeartfeltOrders1796400000005 } from "@/migrations/1796400000005-AddHeartfeltOrders";
 import { AddHeartfeltStatusEvents1796400000006 } from "@/migrations/1796400000006-AddHeartfeltStatusEvents";
+import { AddHeartfeltPrintFix1796400000007 } from "@/migrations/1796400000007-AddHeartfeltPrintFix";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -98,6 +99,7 @@ export const AppDataSource = new DataSource({
     AddFarmOrders1796400000004,
     AddHeartfeltOrders1796400000005,
     AddHeartfeltStatusEvents1796400000006,
+    AddHeartfeltPrintFix1796400000007,
   ],
   subscribers: [],
 });

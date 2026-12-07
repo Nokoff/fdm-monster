@@ -7,6 +7,7 @@ import { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { LoggerService } from "@/handlers/logger";
 import {
+  type HeartfeltEarlyPrint,
   type HeartfeltFilament,
   HeartfeltOrder,
   type HeartfeltPrintFile,
@@ -23,6 +24,7 @@ import { readPrintFileFilaments } from "./print-file-filaments";
 import { parseFileName, sameOrderNumber, sameUnitRef, storageFileName } from "./unit-reference.util";
 import { nearestPaletteName } from "./colour.util";
 import {
+  EXPECTED_STAGE_AFTER,
   HeartfeltStatusService,
   type PrintEventStatus,
   type StatusSyncSummary,
@@ -32,6 +34,12 @@ import { PrinterCache } from "@/state/printer.cache";
 
 /** Stages whose approved print file the farm fetches (spec: ready_for_print and later, while still printable) */
 export const DOWNLOAD_STAGES = ["ready_for_print", "printing"];
+/** The only stage an ordinary operator may queue or start: printable means stage, never "has a file" */
+export const PRINTABLE_STAGE = "ready_for_print";
+/** Production sent the file back to the artist; it must not print until it returns to ready_for_print */
+export const PRINT_FIX_STAGE = "print_fix";
+/** Stages an admin may start early, before Ready to Print */
+export const EARLY_PRINT_STAGES = ["design_approved", "awaiting_print_approval"];
 /** Workflow order, used for sorting and display (old stages slot in before design_approved) */
 export const STAGE_ORDER = [
   "awaiting_design",
@@ -43,17 +51,59 @@ export const STAGE_ORDER = [
   "changes_requested",
   "design_approved",
   "awaiting_print_approval",
+  "print_fix",
   "ready_for_print",
   "printing",
   "qa",
   "completed",
 ];
 
+export const STAGE_LABELS: Record<string, string> = {
+  awaiting_design: "Awaiting 3D model design",
+  mesh_complete: "3D Mesh Created",
+  texture_complete: "Texture Done",
+  awaiting_approval: "Awaiting Design Approval",
+  changes_requested: "Changes Requested",
+  design_approved: "Mesh + Texture Approved",
+  awaiting_print_approval: "Awaiting Final Approval",
+  print_fix: "Waiting for print fix",
+  ready_for_print: "Ready to Print",
+  printing: "Printing",
+  qa: "Assembly and QA",
+  completed: "Completed",
+};
+
+export const stageLabel = (stage: string | null | undefined) => (stage ? (STAGE_LABELS[stage] ?? stage) : "unknown");
+const stageIndex = (stage: string | null | undefined) => STAGE_ORDER.indexOf(stage ?? "");
+
 const RETRY_FAILED_DOWNLOAD_MS = 10 * 60_000;
 const PALETTE_REFRESH_MS = 60 * 60_000;
+/** How long after a status event a poll must show the expected stage before the farm flags it */
+const STAGE_CHECK_GRACE_MS = 2 * 60_000;
 const ACTIVE_JOB = ["QUEUED", "PRINTING", "PAUSED"];
 
-export type FileState = "none" | "not_approved" | "awaiting_checksum" | "pending" | "ready" | "stale" | "error";
+export type FileState =
+  | "none"
+  | "not_approved"
+  | "awaiting_checksum"
+  | "pending"
+  | "ready"
+  | "stale"
+  | "error"
+  /** Sent back for a print fix: the cached file must not be offered or printed */
+  | "print_fix";
+
+export interface UnitWarning {
+  level: "info" | "warning" | "error";
+  code:
+    | "print_fix_while_printing"
+    | "printed_during_print_fix"
+    | "printed_early"
+    | "early_print"
+    | "old_file_version"
+    | "website_stage_mismatch";
+  message: string;
+}
 
 export interface HeartfeltUnitDto {
   ref: string;
@@ -83,6 +133,12 @@ export interface HeartfeltUnitDto {
   operationsUrl: string | null;
   /** The newest print status event for this unit and whether the website took it */
   websiteStatus: UnitWebsiteStatus | null;
+  /** print_file.version of the farm's downloaded copy */
+  fileVersion: number | null;
+  printStartStage: string | null;
+  earlyPrint: HeartfeltEarlyPrint | null;
+  /** Problems staff should look at: print fixes, early prints, old file versions, ignored status events */
+  warnings: UnitWarning[];
 }
 
 export interface HeartfeltOrderDto {
@@ -133,6 +189,12 @@ export interface FileOrderMatch {
     stage: string;
     personalisation: Record<string, unknown> | null;
     operationsUrl: string | null;
+    printStatus: string | null;
+    /** The website's current print file version */
+    printFileVersion: number | null;
+    /** The version the printer's file holds, when the name tells */
+    printingVersion: number | null;
+    warnings: UnitWarning[];
   }[];
 }
 
@@ -320,13 +382,36 @@ export class HeartfeltSyncService {
           : null;
       u.labelSeq = Number.isInteger(unit.label_seq) ? unit.label_seq : null;
       u.fileBase = String(unit.file_base ?? ref);
+      const previousStage = u.stage ?? null;
       u.stage = String(unit.stage ?? "unknown");
       u.personalisation = unit.personalisation ?? item.personalisation ?? null;
       u.removed = false;
       const pf = this.toPrintFile(unit.print_file);
       if (pf && u.fileVersion !== pf.version) u.fileError = null;
+      // A new file version (or a changed file under the same one): never print the cached older copy
+      if (pf && u.fileStorageId && (u.fileVersion !== pf.version || shaChanged(pf.sha256, u.fileSha256))) {
+        await this.cancelWaitingJob(u, `${ref}: the website has a new print file (v${pf.version})`);
+        this.logger.log(`${ref}: dropping cached print file v${u.fileVersion}, the website now has v${pf.version}`);
+        u.fileStorageId = null;
+        u.fileVersion = null;
+        u.fileSha256 = null;
+      }
       u.printFile = pf;
       if (pf?.printer_model) u.printerModel = pf.printer_model;
+      if (previousStage && previousStage !== u.stage) {
+        // Sent back for a print fix, or moved back out of Ready to Print: take it out of every queue
+        const movedBack =
+          [PRINTABLE_STAGE, "printing"].includes(previousStage) && stageIndex(u.stage) < stageIndex(PRINTABLE_STAGE);
+        if (u.stage === PRINT_FIX_STAGE || movedBack) {
+          await this.cancelWaitingJob(
+            u,
+            u.stage === PRINT_FIX_STAGE
+              ? `${ref} was sent back for a print fix on the website`
+              : `${ref} moved back to ${stageLabel(u.stage)} on the website`,
+          );
+          this.logger.warn(`${ref} moved from ${previousStage} back to ${u.stage}`);
+        }
+      }
       toSave.push(u);
     }
     for (const u of previousUnits) {
@@ -368,8 +453,10 @@ export class HeartfeltSyncService {
 
   fileState(u: HeartfeltUnit): FileState {
     const pf = u.printFile;
+    // The payload still carries the old (broken) file, approved, during a print fix: never offer it
+    if (u.stage === PRINT_FIX_STAGE) return "print_fix";
     if (!pf) return "none";
-    if (u.fileStorageId && u.fileVersion === pf.version) return "ready";
+    if (u.fileStorageId && u.fileVersion === pf.version && !shaChanged(pf.sha256, u.fileSha256)) return "ready";
     if (!pf.approved) return "not_approved";
     if (u.fileError) return "error";
     if (!pf.sha256 || !pf.size_bytes) return "awaiting_checksum";
@@ -398,21 +485,33 @@ export class HeartfeltSyncService {
     return ok;
   }
 
-  /** Fetches one unit's approved print file into farm storage, named after its unit reference. */
-  async downloadUnit(unitOrRef: HeartfeltUnit | string): Promise<HeartfeltUnit> {
+  /**
+   * Fetches one unit's approved print file into farm storage, named after its unit reference. `allowUnapproved`
+   * is only for an admin's early print, where the customer's final check may still be out.
+   */
+  async downloadUnit(
+    unitOrRef: HeartfeltUnit | string,
+    opts: { allowUnapproved?: boolean } = {},
+  ): Promise<HeartfeltUnit> {
     const u =
       typeof unitOrRef === "string"
         ? await this.unitRepository.findOne({ where: { ref: unitOrRef }, relations: ["order"] })
         : unitOrRef;
     if (!u) throw new NotFoundException(`Unit ${unitOrRef} not found`);
+    if (u.stage === PRINT_FIX_STAGE) {
+      throw new BadRequestException(`${u.ref} is waiting for a print fix; its current file must not be printed`);
+    }
     if (!u.printFile) throw new BadRequestException(`Unit ${u.ref} has no print file yet`);
-    if (!u.printFile.approved) throw new BadRequestException(`The print file of ${u.ref} is not approved yet`);
+    if (!u.printFile.approved && !opts.allowUnapproved) {
+      throw new BadRequestException(`The print file of ${u.ref} is not approved yet`);
+    }
 
     const ext = storageFileName("x", u.printFile.name).slice(1);
     const tmp = join(tmpdir(), `heartfelt-${randomUUID()}${ext}`);
+    let downloaded: { sha256: string } | null = null;
     try {
       try {
-        await this.heartfeltClient.download(u.printFile.url, tmp, {
+        downloaded = await this.heartfeltClient.download(u.printFile.url, tmp, {
           size: u.printFile.size_bytes,
           sha256: u.printFile.sha256,
         });
@@ -420,7 +519,7 @@ export class HeartfeltSyncService {
         // Expired or revoked signed link: fetch the order again for a fresh one, then retry once
         if (!(e instanceof HeartfeltHttpError) || ![401, 403, 404, 410].includes(e.status)) throw e;
         await this.refreshLinks(u);
-        await this.heartfeltClient.download(u.printFile!.url, tmp, {
+        downloaded = await this.heartfeltClient.download(u.printFile!.url, tmp, {
           size: u.printFile!.size_bytes,
           sha256: u.printFile!.sha256,
         });
@@ -459,6 +558,7 @@ export class HeartfeltSyncService {
 
       u.fileStorageId = fileStorageId;
       u.fileVersion = pf.version;
+      u.fileSha256 = downloaded?.sha256 ?? null;
       u.fileError = null;
       u.filaments = filaments;
       u.printerModel = pf.printer_model || (analysis.metadata as any)?.printerModel || u.printerModel || null;
@@ -492,6 +592,14 @@ export class HeartfeltSyncService {
     const u = await this.unitRepository.findOne({ where: { ref }, relations: ["order"] });
     if (!u) throw new NotFoundException(`Unit ${ref} not found`);
     if (u.removed || u.order?.status !== "paid") throw new BadRequestException(`Unit ${ref} is not in a paid order`);
+    if (u.stage !== PRINTABLE_STAGE) {
+      throw new BadRequestException(
+        u.stage === PRINT_FIX_STAGE
+          ? `${ref} is waiting for a print fix on the website and must not be printed`
+          : `${ref} is at ${stageLabel(u.stage)}; only Ready to Print units can be queued` +
+              (EARLY_PRINT_STAGES.includes(u.stage) ? " (an admin can print it early)" : ""),
+      );
+    }
     if (this.fileState(u) !== "ready")
       throw new BadRequestException(`Unit ${ref} has no downloaded, current print file`);
     if (u.printFile?.kind === "project") {
@@ -503,6 +611,57 @@ export class HeartfeltSyncService {
     }
     const job = await this.farmDispatchService.addFileToPool(u.fileStorageId!);
     u.jobId = job.id;
+    return this.unitRepository.save(u);
+  }
+
+  /**
+   * An admin starts a unit before Ready to Print (Mesh + Texture Approved or Awaiting Final Approval), e.g. to get
+   * a long print going while the customer's final check is still out. Downloads the file if needed (approved or
+   * not), adds it to the farm pool and records who did it.
+   */
+  async printEarly(ref: string, by: string): Promise<HeartfeltUnit> {
+    const u = await this.unitRepository.findOne({ where: { ref }, relations: ["order"] });
+    if (!u) throw new NotFoundException(`Unit ${ref} not found`);
+    if (u.removed || u.order?.status !== "paid") throw new BadRequestException(`Unit ${ref} is not in a paid order`);
+    if (!EARLY_PRINT_STAGES.includes(u.stage)) {
+      throw new BadRequestException(
+        u.stage === PRINT_FIX_STAGE
+          ? `${ref} is waiting for a print fix: its file is known to need fixing`
+          : u.stage === PRINTABLE_STAGE
+            ? `${ref} is already Ready to Print; queue it normally`
+            : ["qa", "completed"].includes(u.stage)
+              ? `${ref} is at ${stageLabel(u.stage)}; use a reprint, not an early print`
+              : `${ref} is at ${stageLabel(u.stage)}; only Mesh + Texture Approved or Awaiting Final Approval units can be printed early`,
+      );
+    }
+    if (!u.printFile) throw new BadRequestException(`${ref} has no print file yet`);
+    if (u.printFile.kind === "project") {
+      throw new BadRequestException(`The print file of ${ref} is an unsliced project; slice it for a printer first`);
+    }
+    if (u.jobId) {
+      const job = await this.jobRepository.findOneBy({ id: u.jobId });
+      if (job && ACTIVE_JOB.includes(job.status)) throw new BadRequestException(`Unit ${ref} is already queued`);
+    }
+    if (this.fileState(u) !== "ready") await this.downloadUnit(u, { allowUnapproved: true });
+
+    const pf = u.printFile!;
+    const job = await this.farmDispatchService.addFileToPool(u.fileStorageId!);
+    job.statusReason =
+      `Early print by ${by}: ${ref} at ${stageLabel(u.stage)}, file v${pf.version}` +
+      (pf.approved ? "" : " (not approved by the customer yet)");
+    await this.jobRepository.save(job);
+    u.jobId = job.id;
+    u.earlyPrint = {
+      by,
+      at: new Date().toISOString(),
+      stage: u.stage,
+      fileVersion: pf.version,
+      approved: pf.approved,
+      jobId: job.id,
+    };
+    this.logger.warn(
+      `Early print of ${ref} by ${by}: stage ${u.stage}, file v${pf.version}${pf.approved ? "" : " (not customer-approved)"}, job ${job.id}`,
+    );
     return this.unitRepository.save(u);
   }
 
@@ -547,8 +706,15 @@ export class HeartfeltSyncService {
    * version 1 when that is the only version the website has sent; otherwise unknown.
    */
   fileVersionFor(u: HeartfeltUnit, fileName: string | null): number | null {
-    const m = /\sv(\d+)(?=[\s._-]|$)/i.exec((fileName ?? "").split(/[\\/]/).pop() ?? "");
+    const base = (fileName ?? "").split(/[\\/]/).pop() ?? "";
+    const m = /\sv(\d+)(?=[\s._-]|$)/i.exec(base);
     if (m) return Number(m[1]);
+    // The farm names its downloads "<file_base>[ hash]<ext>" and only adds " vN" from version 2
+    const own = storageFileName(u.fileBase ?? "", "x.gcode")
+      .replace(/\.gcode$/, "")
+      .toLowerCase();
+    if (own && base.toLowerCase().startsWith(`${own}.`)) return 1;
+    if (own && new RegExp(`^${escapeRegExp(own)} [0-9a-f]{6}\\.`).test(base.toLowerCase())) return 1;
     return u.printFile?.version === 1 ? 1 : null;
   }
 
@@ -579,10 +745,16 @@ export class HeartfeltSyncService {
     return { order, units: [], matchedBy: "order" };
   }
 
-  async describeFile(fileName?: string | null): Promise<FileOrderMatch | null> {
+  /** The website order and units a printer's file belongs to, with warnings for what it is doing right now */
+  async describeFile(fileName?: string | null, printerState?: string | null): Promise<FileOrderMatch | null> {
     const m = await this.matchFileName(fileName);
     if (!m) return null;
     const operationsUrls = operationsUrlsFrom(m.order.payload);
+    const active = printerState === "printing" || printerState === "paused";
+    const [website, state] = await Promise.all([
+      this.heartfeltStatusService.latestByUnit(m.units.map((u) => u.ref)),
+      this.getState(),
+    ]);
     return {
       orderId: m.order.id,
       orderNumber: m.order.number,
@@ -595,8 +767,106 @@ export class HeartfeltSyncService {
         stage: u.stage,
         personalisation: u.personalisation,
         operationsUrl: operationsUrls.get(u.ref) ?? null,
+        printStatus: u.printStatus,
+        printFileVersion: u.printFile?.version ?? null,
+        printingVersion: m.matchedBy === "ref" ? this.fileVersionFor(u, fileName ?? null) : null,
+        warnings: this.unitWarnings(u, {
+          website: website.get(u.ref) ?? null,
+          lastPollAt: state.lastSuccessAt,
+          live: active ? { fileName: fileName ?? null, matchedBy: m.matchedBy } : null,
+        }),
       })),
     };
+  }
+
+  /**
+   * What staff should look at for a unit: a print fix while it prints, a print started before Ready to Print,
+   * a printer running an older file version, or a status event the website accepted but did not act on.
+   * `live` is the printer currently printing it, when known.
+   */
+  unitWarnings(
+    u: HeartfeltUnit,
+    ctx: {
+      website: UnitWebsiteStatus | null;
+      lastPollAt: Date | null;
+      live?: { fileName: string | null; matchedBy: FileOrderMatch["matchedBy"] } | null;
+    },
+  ): UnitWarning[] {
+    const warnings: UnitWarning[] = [];
+    if (u.removed) return warnings;
+    const printing = !!ctx.live || u.printStatus === "printing";
+    const done = ["qa", "completed"].includes(u.stage);
+
+    if (u.stage === PRINT_FIX_STAGE && printing) {
+      warnings.push({
+        level: "error",
+        code: "print_fix_while_printing",
+        message: "Sent back for a print fix on the website: check before continuing",
+      });
+    }
+
+    const startStage = u.printStartStage;
+    if (!done && u.printStatus && startStage && ![PRINTABLE_STAGE, "printing"].includes(startStage)) {
+      if (startStage === PRINT_FIX_STAGE) {
+        if (u.stage !== PRINT_FIX_STAGE || !printing) {
+          warnings.push({
+            level: "error",
+            code: "printed_during_print_fix",
+            message: "Printed while it was waiting for a print fix: the file is known to need fixing",
+          });
+        }
+      } else if (u.earlyPrint && u.earlyPrint.stage === startStage) {
+        warnings.push({
+          level: "info",
+          code: "early_print",
+          message:
+            `Early print by ${u.earlyPrint.by} at ${stageLabel(u.earlyPrint.stage)} (file v${u.earlyPrint.fileVersion}` +
+            `${u.earlyPrint.approved ? "" : ", not customer-approved"})`,
+        });
+      } else {
+        warnings.push({
+          level: "warning",
+          code: "printed_early",
+          message: `Printed before Ready to Print (stage: ${stageLabel(startStage)})`,
+        });
+      }
+    }
+
+    // A printer running (or a print started from) an older version of the file
+    const current = u.printFile?.version ?? null;
+    const runningName = ctx.live?.fileName ?? (u.printStatus === "printing" ? u.printedFileName : null);
+    if (current && runningName && u.stage !== PRINT_FIX_STAGE) {
+      const running = this.fileVersionFor(u, runningName);
+      if (running !== null && running < current) {
+        warnings.push({
+          level: "warning",
+          code: "old_file_version",
+          message: `Printing file v${running}, but the website now has v${current}`,
+        });
+      }
+    }
+
+    // The website accepted an event (ok: true) but its stage is not what the event should have produced
+    const w = ctx.website;
+    const expected = w ? EXPECTED_STAGE_AFTER[w.status] : undefined;
+    if (w && expected && w.state === "sent" && !w.duplicate && !w.ignored) {
+      const sentAt = w.sentAt ? new Date(w.sentAt).getTime() : NaN;
+      const polledSince =
+        !!ctx.lastPollAt &&
+        Number.isFinite(sentAt) &&
+        new Date(ctx.lastPollAt).getTime() - sentAt > STAGE_CHECK_GRACE_MS;
+      const replied = w.stage && w.stage !== expected ? w.stage : null;
+      const polled = polledSince && stageIndex(u.stage) < stageIndex(expected) ? u.stage : null;
+      const kept = replied ?? polled;
+      if (kept) {
+        warnings.push({
+          level: "warning",
+          code: "website_stage_mismatch",
+          message: `The website ${replied ? "kept" : "still shows"} this unit at ${stageLabel(kept)} after the ${w.status} event`,
+        });
+      }
+    }
+    return warnings;
   }
 
   /** Updates units from what the printers are printing now. Returns the refs that changed. */
@@ -614,12 +884,21 @@ export class HeartfeltSyncService {
         else if ((p.state === "error" || p.state === "cancelled") && u.printStatus === "printing") next = "failed";
         if (next === u.printStatus && u.printerId === p.printerId) continue;
         if (next === u.printStatus && next !== "printing") continue;
+        if (next === "printing" && previous !== "printing") u.printStartStage = u.stage;
         u.printStatus = next;
         u.printerId = p.printerId;
         u.printedFileName = p.fileName;
         if (next === "printed") u.printedAt = new Date();
         await this.unitRepository.save(u);
         changed.push(u.ref);
+        if (next === "printing" && previous !== "printing" && u.stage !== PRINTABLE_STAGE) {
+          // The website decides; the farm still sends the event but flags it
+          this.logger.warn(
+            u.stage === PRINT_FIX_STAGE
+              ? `${u.ref} started printing on printer ${p.printerId} while it is waiting for a print fix`
+              : `${u.ref} started printing on printer ${p.printerId} before Ready to Print (stage: ${u.stage})`,
+          );
+        }
         if (next && next !== previous) {
           const elapsed = next === "printing" ? Number(p.elapsedSeconds) : NaN;
           await this.queueStatus(u, next as PrintEventStatus, {
@@ -642,7 +921,7 @@ export class HeartfeltSyncService {
     const jobs = jobIds.length ? await this.jobRepository.find({ where: { id: In(jobIds) } }) : [];
     const jobStatus = new Map(jobs.map((j) => [j.id, j.status]));
     const website = await this.heartfeltStatusService.latestByUnit(orders.flatMap((o) => o.units.map((u) => u.ref)));
-    const dtos = orders.map((o) => this.toDto(o, jobStatus, state.palette ?? [], website));
+    const dtos = orders.map((o) => this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt));
     return includeDone ? dtos : dtos.filter((o) => o.status === "paid" && o.progress.printed < o.progress.units);
   }
 
@@ -661,6 +940,7 @@ export class HeartfeltSyncService {
     jobStatus: Map<number, string>,
     palette: HeartfeltSyncState["palette"],
     website: Map<string, UnitWebsiteStatus>,
+    lastPollAt: Date | null = null,
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
@@ -694,6 +974,10 @@ export class HeartfeltSyncService {
           printedAt: u.printedAt,
           operationsUrl: operationsUrls.get(u.ref) ?? null,
           websiteStatus: website.get(u.ref) ?? null,
+          fileVersion: u.fileVersion,
+          printStartStage: u.printStartStage,
+          earlyPrint: u.earlyPrint,
+          warnings: this.unitWarnings(u, { website: website.get(u.ref) ?? null, lastPollAt }),
         };
       });
     const counted = units.filter((u) => !u.removed);
@@ -718,4 +1002,13 @@ export class HeartfeltSyncService {
       },
     };
   }
+}
+
+/** The website's checksum differs from the downloaded copy's (unknown on either side counts as unchanged) */
+function shaChanged(expected: string | null | undefined, cached: string | null | undefined): boolean {
+  return !!expected && !!cached && expected.toLowerCase() !== cached.toLowerCase();
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

@@ -87,6 +87,20 @@ export class HeartfeltController {
     res.send(await this.unitDto(ref));
   }
 
+  /**
+   * Admins only: start a unit before Ready to Print (Mesh + Texture Approved or Awaiting Final Approval).
+   * The client confirms first; the farm records who did it on the unit and the job.
+   */
+  @POST()
+  @route("/units/:ref/print-early")
+  @before([authorizeRoles([ROLES.ADMIN])])
+  async printEarly(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const by = req.user?.username?.trim() || (req.user?.id ? `user ${req.user.id}` : "admin (no login)");
+    await this.heartfeltSyncService.printEarly(ref, by);
+    res.send(await this.unitDto(ref));
+  }
+
   @POST()
   @route("/units/:ref/print-status")
   async printStatus(req: Request, res: Response) {

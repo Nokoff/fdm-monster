@@ -38,9 +38,18 @@ export interface UnitWebsiteStatus {
   status: string;
   state: string;
   at: string;
+  /** The unit's stage on the website after the event, from its reply */
   stage: string | null;
   error: string | null;
+  sentAt: Date | null;
+  /** The website had already applied this event_id */
+  duplicate: boolean;
+  /** e.g. "older_than_last_event": accepted but not applied */
+  ignored: string | null;
 }
+
+/** The stage a status event should leave a unit at */
+export const EXPECTED_STAGE_AFTER: Record<string, string> = { printing: "printing", printed: "qa" };
 
 export interface FlushResult {
   sent: number;
@@ -48,6 +57,8 @@ export interface FlushResult {
   failed: boolean;
   /** The website did not know a unit reference: pull orders again */
   unknownUnit: boolean;
+  /** Accepted events whose returned stage is not what the event should have produced */
+  stageMismatch: number;
 }
 
 const BACKOFF_START_MS = 30_000;
@@ -121,7 +132,7 @@ export class HeartfeltStatusService {
   }
 
   private async doFlush(): Promise<FlushResult> {
-    const result: FlushResult = { sent: 0, rejected: 0, failed: false, unknownUnit: false };
+    const result: FlushResult = { sent: 0, rejected: 0, failed: false, unknownUnit: false, stageMismatch: 0 };
     if (!this.isEnabled()) return result;
     for (;;) {
       // Oldest first; while the oldest waits out its backoff, newer events wait behind it to keep the order
@@ -174,6 +185,17 @@ export class HeartfeltStatusService {
           ev.lastError = null;
           ev.sentAt = new Date();
           result.sent++;
+          const expected = EXPECTED_STAGE_AFTER[ev.status];
+          if (reply.ignored || reply.duplicate) {
+            this.logger.log(
+              `Website accepted ${ev.status} for ${ev.unitRef} without applying it (${reply.ignored ?? "duplicate"})`,
+            );
+          } else if (expected && reply.stage && reply.stage !== expected) {
+            result.stageMismatch++;
+            this.logger.warn(
+              `Website kept ${ev.unitRef} at ${reply.stage} after the ${ev.status} event (expected ${expected})`,
+            );
+          }
         } else {
           this.reject(ev, reply);
           result.rejected++;
@@ -222,6 +244,9 @@ export class HeartfeltStatusService {
         at: ev.at,
         stage: (ev.result as any)?.stage ?? null,
         error: ev.state === "sent" ? null : ev.lastError,
+        sentAt: ev.sentAt ?? null,
+        duplicate: (ev.result as any)?.duplicate === true,
+        ignored: typeof (ev.result as any)?.ignored === "string" ? (ev.result as any).ignored : null,
       });
     }
     return map;

@@ -137,6 +137,10 @@ export class HeartfeltUnit {
   @Column({ type: "text", nullable: true })
   fileError: string | null;
 
+  /** SHA-256 of the downloaded copy, so a changed file under the same version is noticed too */
+  @Column({ type: "varchar", nullable: true })
+  fileSha256: string | null;
+
   @Column({ type: "json", nullable: false, default: "[]" })
   filaments: HeartfeltFilament[];
 
@@ -161,11 +165,29 @@ export class HeartfeltUnit {
   @Column({ type: "datetime", nullable: true })
   printedAt: Date | null;
 
+  /** The unit's website stage when its current/last print started (to flag prints before Ready to Print) */
+  @Column({ type: "varchar", nullable: true })
+  printStartStage: string | null;
+
+  /** Set when an admin started this unit early (before Ready to Print) */
+  @Column({ type: "json", nullable: true })
+  earlyPrint: HeartfeltEarlyPrint | null;
+
   @CreateDateColumn()
   createdAt: Date;
 
   @UpdateDateColumn()
   updatedAt: Date;
+}
+
+/** Who started a unit before Ready to Print, and with what */
+export interface HeartfeltEarlyPrint {
+  by: string;
+  at: string;
+  stage: string;
+  fileVersion: number;
+  approved: boolean;
+  jobId: number;
 }
 
 /** Single-row poll state for the website integration. */

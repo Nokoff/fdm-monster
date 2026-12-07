@@ -195,6 +195,9 @@ describe("Heartfelt website orders", () => {
   let statusFail = false;
   const rejectRefs = new Set<string>();
   const appliedEvents = new Set<string>();
+  /** unit ref -> the stage the website replies with (an event it accepts but does not act on) */
+  const keepStage = new Map<string, string>();
+  let roleService: any;
 
   const unit = (ref: string, labelSeq: number, stage: string, printFile?: any) => ({
     ref,
@@ -266,7 +269,7 @@ describe("Heartfelt website orders", () => {
               if (rejectRefs.has(e.unit_ref)) return { event_id: e.event_id, ok: false, error: "unknown_unit" };
               const duplicate = appliedEvents.has(e.event_id);
               appliedEvents.add(e.event_id);
-              const stage = e.status === "printed" ? "qa" : "printing";
+              const stage = keepStage.get(e.unit_ref) ?? (e.status === "printed" ? "qa" : "printing");
               return { event_id: e.event_id, ok: true, stage, ...(duplicate ? { duplicate: true } : {}) };
             }),
           });
@@ -289,6 +292,7 @@ describe("Heartfelt website orders", () => {
     request = app.request;
     jobs = (app.container.resolve(DITokens.typeormService) as TypeormService).getDataSource().getRepository(PrintJob);
     sync = app.container.resolve(DITokens.heartfeltSyncService);
+    roleService = app.container.resolve(DITokens.roleService);
     statusService = app.container.resolve(DITokens.heartfeltStatusService);
     events = (app.container.resolve(DITokens.typeormService) as TypeormService)
       .getDataSource()
@@ -573,5 +577,122 @@ describe("Heartfelt website orders", () => {
   it("validates unit references", async () => {
     await request.post(`${api}/units/nope/queue`).expect(400);
     await request.post(`${api}/units/ORD-9999-1/queue`).expect(404);
+  });
+
+  describe("print fixes and early prints", () => {
+    const order43 = (version: number, units: any[]) => ({ ...order(version, units), id: "hc_0043", number: "0043" });
+    const get43 = async () =>
+      (await request.get(`${api}/orders`).expect(200)).body.find((o: any) => o.id === "hc_0043");
+    const unit43 = async (ref: string) => (await get43()).units.find((u: any) => u.ref === ref);
+    const asRole = (role: string) => {
+      roleService.appDefaultRole = role;
+      roleService.appDefaultRoleNoLogin = role;
+    };
+    afterEach(() => asRole("ADMIN"));
+
+    it("drops a unit sent back for a print fix from the queue and never offers its old file", async () => {
+      linkValid = "new";
+      orders = [order43(1, [unit("ORD-0043-1", 1, "ready_for_print", printFile("new", { version: 1 }))])];
+      await request.post(`${api}/sync`).expect(200);
+      expect(await unit43("ORD-0043-1")).toMatchObject({ fileState: "ready", fileVersion: 1 });
+      const queued = (await request.post(`${api}/units/ORD-0043-1/queue`).expect(200)).body;
+
+      // Production sends it back; the payload still carries the old file, approved
+      orders = [order43(2, [unit("ORD-0043-1", 1, "print_fix", printFile("new", { version: 1 }))])];
+      await request.post(`${api}/sync`).expect(200);
+      const job = await jobs.findOneByOrFail({ id: queued.jobId });
+      expect(job).toMatchObject({ status: "CANCELLED", statusReason: expect.stringContaining("print fix") });
+      expect(await unit43("ORD-0043-1")).toMatchObject({ stage: "print_fix", fileState: "print_fix" });
+      await request.get(`${api}/units/ORD-0043-1/file`).expect(404);
+      expect(JSON.stringify((await request.post(`${api}/units/ORD-0043-1/queue`).expect(400)).body)).toContain(
+        "print fix",
+      );
+      await request.post(`${api}/units/ORD-0043-1/download`).expect(400);
+      await request.post(`${api}/units/ORD-0043-1/print-early`).expect(400);
+
+      // A printer still running it: alert, but the farm still reports the print (the website decides)
+      const name = "ORD-0043-1 Thandi M.gcode.3mf";
+      await sync.trackPrints([{ printerId: 9, printerName: "Shelf", state: "printing", fileName: name }]);
+      const live = await sync.describeFile(name, "printing");
+      expect(live?.units[0].warnings.map((w) => w.code)).toContain("print_fix_while_printing");
+      expect(live?.units[0].printingVersion).toBe(1);
+      const sent = await events.findOneByOrFail({ unitRef: "ORD-0043-1", status: "printing" });
+      expect(sent.fileVersion).toBe(1);
+
+      // Fixed: back at Ready to Print with v2. The old copy is dropped and v2 downloaded
+      orders = [order43(3, [unit("ORD-0043-1", 1, "ready_for_print", printFile("new", { version: 2 }))])];
+      const poll = (await request.post(`${api}/sync`).expect(200)).body;
+      expect(poll.downloaded).toBe(1);
+      expect(await unit43("ORD-0043-1")).toMatchObject({ fileState: "ready", fileVersion: 2 });
+      const queuedJob = await jobs.findOneByOrFail({
+        id: (await request.post(`${api}/units/ORD-0043-1/queue`).expect(200)).body.jobId,
+      });
+      expect(queuedJob.fileName).toMatch(/ v2\.gcode\.3mf$/);
+      // The printer is still on v1
+      const stale = await sync.describeFile(name, "printing");
+      expect(stale?.units[0].warnings.map((w) => w.code)).toContain("old_file_version");
+      await sync.trackPrints([{ printerId: 9, printerName: "Shelf", state: "cancelled", fileName: name }]);
+    });
+
+    it("lets only admins print a unit early, and records who did it", async () => {
+      orders = [
+        order43(4, [
+          unit("ORD-0043-1", 1, "ready_for_print", printFile("new", { version: 2 })),
+          unit("ORD-0043-2", 2, "awaiting_print_approval", printFile("new", { version: 1, approved: false })),
+          unit("ORD-0043-3", 3, "design_approved", printFile("new", { version: 1 })),
+          unit("ORD-0043-4", 4, "awaiting_design"),
+        ]),
+      ];
+      await request.post(`${api}/sync`).expect(200);
+      // Not downloaded automatically before Ready to Print
+      expect((await unit43("ORD-0043-2")).fileState).toBe("not_approved");
+
+      // An operator can neither queue it nor print it early
+      asRole("OPERATOR");
+      expect(JSON.stringify((await request.post(`${api}/units/ORD-0043-2/queue`).expect(400)).body)).toContain(
+        "an admin can print it early",
+      );
+      await request.post(`${api}/units/ORD-0043-2/print-early`).expect(403);
+      asRole("ADMIN");
+
+      const early = (await request.post(`${api}/units/ORD-0043-2/print-early`).expect(200)).body;
+      expect(early).toMatchObject({
+        jobStatus: "QUEUED",
+        fileState: "ready",
+        earlyPrint: { stage: "awaiting_print_approval", fileVersion: 1, approved: false },
+      });
+      const job = await jobs.findOneByOrFail({ id: early.jobId });
+      expect(job.statusReason).toMatch(/^Early print by .+: ORD-0043-2 at Awaiting Final Approval, file v1 \(not approved/);
+      await request.post(`${api}/units/ORD-0043-2/print-early`).expect(400); // already queued
+
+      // Never early: a ready unit (queue it), one without a file, or before design approval
+      await request.post(`${api}/units/ORD-0043-1/print-early`).expect(400);
+      await request.post(`${api}/units/ORD-0043-4/print-early`).expect(400);
+
+      // Started on a printer: the early print is noted; an auto-matched print before Ready to Print is flagged
+      await sync.trackPrints([
+        { printerId: 10, state: "printing", fileName: "ORD-0043-2 Thandi M.gcode.3mf" },
+        { printerId: 11, state: "printing", fileName: "ORD-0043-3 Thandi M.gcode.3mf" },
+      ]);
+      expect((await unit43("ORD-0043-2")).warnings).toEqual([
+        expect.objectContaining({ level: "info", code: "early_print" }),
+      ]);
+      expect((await unit43("ORD-0043-3")).warnings).toEqual([
+        expect.objectContaining({ code: "printed_early", message: "Printed before Ready to Print (stage: Mesh + Texture Approved)" }),
+      ]);
+    });
+
+    it("warns when the website accepts a status event but keeps the stage", async () => {
+      await statusService.flush();
+      keepStage.set("ORD-0043-3", "design_approved");
+      await sync.trackPrints([{ printerId: 11, state: "complete", fileName: "ORD-0043-3 Thandi M.gcode.3mf" }]);
+      expect(await statusService.flush()).toMatchObject({ sent: 1, stageMismatch: 1 });
+      const u = await unit43("ORD-0043-3");
+      expect(u.websiteStatus).toMatchObject({ status: "printed", state: "sent", stage: "design_approved" });
+      expect(u.warnings.map((w: any) => w.message)).toContain(
+        "The website kept this unit at Mesh + Texture Approved after the printed event",
+      );
+      keepStage.clear();
+    });
   });
 });

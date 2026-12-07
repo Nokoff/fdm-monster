@@ -80,7 +80,7 @@ export class LiveStatusService {
         };
         try {
           const job = await this.jobFor(printer.id, printer.printerType, printer.enabled);
-          const order = await this.heartfeltSyncService.describeFile(job.fileName).catch(() => null);
+          const order = await this.heartfeltSyncService.describeFile(job.fileName, job.state).catch(() => null);
           return { ...base, ...job, order, online: job.state !== "offline", error: null };
         } catch (e) {
           return {
