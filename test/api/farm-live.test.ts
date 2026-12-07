@@ -11,7 +11,7 @@ import type TestAgent from "supertest/lib/agent";
 const u1Status = {
   print_stats: {
     state: "printing",
-    filename: "0042 - 1. Sandylicious_PLA_1d12h14m.gcode",
+    filename: "0042 - 1. Sample Studio_PLA_1d12h14m.gcode",
     print_duration: 90840,
     message: "",
     info: { current_layer: 412, total_layer: 600 },
@@ -77,7 +77,7 @@ describe("live status mapping", () => {
     });
     expect(live).toMatchObject({
       state: "printing",
-      fileName: "0042 - 1. Sandylicious_PLA_1d12h14m.gcode",
+      fileName: "0042 - 1. Sample Studio_PLA_1d12h14m.gcode",
       progress: 68,
       elapsedSeconds: 90840,
       remainingSeconds: Math.round(130436 * 0.32),

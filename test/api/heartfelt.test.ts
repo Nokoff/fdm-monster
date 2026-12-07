@@ -29,12 +29,12 @@ describe("unit references in file names", () => {
   });
 
   it("falls back to the production label, then to the order number only", () => {
-    expect(parseFileName("0034 - 1. Superspar Postmasburg (2)")).toEqual({
+    expect(parseFileName("0034 - 1. Example Corner Store (2)")).toEqual({
       refs: [],
       legacy: { order: "0034", labelSeq: 1 },
     });
-    expect(parseFileName("0042 - 1. Sandylicious_PLA_1d12h14m.gcode").legacy).toEqual({ order: "0042", labelSeq: 1 });
-    expect(parseFileName("0034 - Superspar.gcode").legacy).toEqual({ order: "0034", labelSeq: null });
+    expect(parseFileName("0042 - 1. Sample Studio_PLA_1d12h14m.gcode").legacy).toEqual({ order: "0042", labelSeq: 1 });
+    expect(parseFileName("0034 - Example.gcode").legacy).toEqual({ order: "0034", labelSeq: null });
     expect(parseFileName("Benchy.gcode")).toEqual({ refs: [], legacy: null });
     expect(parseFileName(null)).toEqual({ refs: [], legacy: null });
   });
