@@ -33,6 +33,66 @@ export interface PrinterSuggestion {
   score: number;
 }
 
+/** A website unit that could be printed next: approved file downloaded, not printed or queued yet */
+export interface NextPrintCandidate extends SuggestionUnit {
+  ref: string;
+  orderNumber: string;
+  customerName: string;
+  itemName: string | null;
+  shipBy: string | null;
+  operationsUrl: string | null;
+}
+
+export interface NextPrintSuggestion {
+  ref: string;
+  orderNumber: string;
+  customerName: string;
+  itemName: string | null;
+  shipBy: string | null;
+  operationsUrl: string | null;
+  matchedColours: number;
+  neededColours: number;
+  missing: { color: string; type: string | null; paletteName: string | null }[];
+}
+
+/**
+ * Farm fork: for a printer that is about to be free, picks the units to print next. The fewest spool swaps win
+ * (a unit whose colours are already loaded costs nothing), then the earliest ship-by date.
+ */
+export function suggestNextPrints(
+  printer: SuggestionPrinter,
+  candidates: NextPrintCandidate[],
+  palette: { name: string; hex: string }[] = [],
+  limit = 3,
+): NextPrintSuggestion[] {
+  return candidates
+    .flatMap((c): NextPrintSuggestion[] => {
+      const [s] = suggestPrinters(c, [printer], palette);
+      if (!s?.suitable) return [];
+      return [
+        {
+          ref: c.ref,
+          orderNumber: c.orderNumber,
+          customerName: c.customerName,
+          itemName: c.itemName,
+          shipBy: c.shipBy,
+          operationsUrl: c.operationsUrl,
+          matchedColours: s.matchedColours,
+          neededColours: s.neededColours,
+          missing: s.missing,
+        },
+      ];
+    })
+    .sort(
+      (a, b) =>
+        a.missing.length - b.missing.length ||
+        (a.shipBy ?? "9999").localeCompare(b.shipBy ?? "9999") ||
+        a.orderNumber.localeCompare(b.orderNumber) ||
+        a.ref.localeCompare(b.ref),
+    )
+    .slice(0, limit);
+}
+
 const BUSY = ["printing", "paused"];
 
 function minutes(s: number) {

@@ -79,6 +79,8 @@ export interface HeartfeltUnitDto {
   printerId: number | null;
   printedFileName: string | null;
   printedAt: Date | null;
+  /** The unit's page in the website's Operations area (needs a staff sign-in there), as sent by the website */
+  operationsUrl: string | null;
   /** The newest print status event for this unit and whether the website took it */
   websiteStatus: UnitWebsiteStatus | null;
 }
@@ -638,6 +640,19 @@ export class HeartfeltSyncService {
     palette: HeartfeltSyncState["palette"],
     website: Map<string, UnitWebsiteStatus>,
   ): HeartfeltOrderDto {
+    // operations_url is read from the stored payload, so it needs no column and follows every new version
+    const operationsUrls = new Map<string, string>();
+    for (const item of Array.isArray(o.payload?.items) ? o.payload.items : []) {
+      for (const unit of Array.isArray(item?.units) ? item.units : []) {
+        if (
+          typeof unit?.ref === "string" &&
+          typeof unit.operations_url === "string" &&
+          /^https:\/\//i.test(unit.operations_url)
+        ) {
+          operationsUrls.set(unit.ref, unit.operations_url);
+        }
+      }
+    }
     const units = [...o.units]
       .sort((a, b) => (a.labelSeq ?? 999) - (b.labelSeq ?? 999) || a.ref.localeCompare(b.ref))
       .map((u): HeartfeltUnitDto => {
@@ -666,6 +681,7 @@ export class HeartfeltSyncService {
           printerId: u.printerId,
           printedFileName: u.printedFileName,
           printedAt: u.printedAt,
+          operationsUrl: operationsUrls.get(u.ref) ?? null,
           websiteStatus: website.get(u.ref) ?? null,
         };
       });

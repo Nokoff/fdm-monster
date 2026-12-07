@@ -13,7 +13,7 @@ import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt
 import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
 import { parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
-import { suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
+import { suggestNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
 import { colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
 import type { Repository } from "typeorm";
 import type { Test } from "supertest";
@@ -123,6 +123,36 @@ describe("printer suggestions", () => {
     expect(ranked[2].reasons).toContain("Free in 40 min");
     expect(ranked[3]).toMatchObject({ suitable: false });
   });
+
+  it("suggests the next print for a finished printer by colours already loaded, then ship-by date", () => {
+    const candidate = (ref: string, shipBy: string | null, colours: string[], printerModel = "Snapmaker U1") => ({
+      ref,
+      orderNumber: ref.split("-")[1],
+      customerName: "Test",
+      itemName: null,
+      shipBy,
+      operationsUrl: null,
+      printerModel,
+      filaments: colours.map((color, i) => ({ slot: i + 1, color, type: "PLA", grams: 1 })),
+    });
+    const finished = u1(1, ["#FEE5A5", "#6F4C2F", "#FFFFFF", "#000000"], { state: "complete" });
+    const ranked = suggestNextPrints(
+      finished,
+      [
+        candidate("ORD-0001-1", "2026-12-01", ["#FEE5A5", "#6F4C2F", "#1E88E5"]), // 1 swap, most urgent
+        candidate("ORD-0002-1", "2026-12-20", ["#FEE5A5", "#6F4C2F", "#FFFFFF"]), // no swaps
+        candidate("ORD-0003-1", "2026-12-10", ["#FEE5A5", "#000000"]), // no swaps, sooner than 0002
+        candidate("ORD-0004-1", null, ["#FEE5A5"], "Bambu Lab P1S"), // wrong printer model
+        candidate("ORD-0005-1", "2026-12-02", ["#FEE5A5", "#6F4C2F", "#FFFFFF", "#000000", "#FF0000"]), // more colours than slots
+      ],
+      [],
+      3,
+    );
+    expect(ranked.map((r) => r.ref)).toEqual(["ORD-0003-1", "ORD-0002-1", "ORD-0001-1"]);
+    expect(ranked[0]).toMatchObject({ matchedColours: 2, neededColours: 2, missing: [] });
+    expect(ranked[2]).toMatchObject({ matchedColours: 2, neededColours: 3 });
+    expect(ranked[2].missing).toEqual([{ color: "#1E88E5", type: "PLA", paletteName: null }]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -170,6 +200,7 @@ describe("Heartfelt website orders", () => {
     file_base: `${ref} Thandi M`,
     stage,
     personalisation: { Name: "Amahle" },
+    operations_url: ref === "ORD-0040-2" ? "javascript:alert(1)" : `https://shop.test/operations/items/${ref}`,
     ...(printFile ? { print_file: printFile } : {}),
   });
   const printFile = (sig: string, extra: any = {}) => ({
@@ -306,6 +337,24 @@ describe("Heartfelt website orders", () => {
       { slot: 2, color: "#6F4C2F", type: "PLA", grams: 1.2, paletteName: "Chocolate" },
     ]);
     expect(u2).toMatchObject({ ref: "ORD-0040-2", fileState: "none", stage: "awaiting_approval" });
+
+    // The website's operations link is passed on, but only when it is an https link
+    expect(u1.operationsUrl).toBe("https://shop.test/operations/items/ORD-0040-1");
+    expect(u2.operationsUrl).toBeNull();
+
+    // The downloaded 3MF can be fetched back, named after the website's file; a unit without a file cannot
+    const download = await request
+      .get(`${api}/units/ORD-0040-1/file`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect(download.headers["content-disposition"]).toContain("0040 - 1. Amahle.gcode.3mf");
+    expect(Buffer.compare(download.body, file)).toBe(0);
+    await request.get(`${api}/units/ORD-0040-2/file`).expect(404);
 
     const status = (await request.get(`${api}/status`).expect(200)).body;
     expect(status).toMatchObject({

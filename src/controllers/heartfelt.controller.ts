@@ -7,9 +7,17 @@ import { ROLES } from "@/constants/authorization.constants";
 import { validateInput } from "@/handlers/validators";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
-import { suggestPrinters } from "@/services/heartfelt/printer-suggestion";
+import {
+  suggestNextPrints,
+  suggestPrinters,
+  type NextPrintCandidate,
+  type NextPrintSuggestion,
+} from "@/services/heartfelt/printer-suggestion";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
+import { FileStorageService } from "@/services/file-storage.service";
+import { NotFoundException } from "@/exceptions/runtime.exceptions";
+import { existsSync } from "node:fs";
 
 const refParam = z.object({ ref: z.string().regex(/^ORD-\d+-\d+$/, "Expected a unit reference like ORD-0040-1") });
 const listQuery = z.object({ open: z.enum(["true", "false"]).optional() });
@@ -25,6 +33,7 @@ export class HeartfeltController {
     private readonly liveStatusService: LiveStatusService,
     private readonly farmDispatchService: FarmDispatchService,
     private readonly heartfeltStatusService: HeartfeltStatusService,
+    private readonly fileStorageService: FileStorageService,
   ) {}
 
   @GET()
@@ -87,6 +96,22 @@ export class HeartfeltController {
     res.send(await this.unitDto(ref));
   }
 
+  /** Sends the unit's downloaded 3MF so the operator can open it in the slicer or copy it to a printer */
+  @GET()
+  @route("/units/:ref/file")
+  async file(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const unit = await this.heartfeltSyncService.getUnit(ref);
+    if (!unit.fileStorageId || this.heartfeltSyncService.fileState(unit) !== "ready") {
+      throw new NotFoundException(`${ref} has no downloaded print file yet`);
+    }
+    const path = this.fileStorageService.getFilePath(unit.fileStorageId);
+    if (!existsSync(path)) throw new NotFoundException(`The stored print file for ${ref} is missing`);
+    // The website's file name, or the unit reference, never anything from the request
+    const name = (unit.printFile?.name ?? "").replace(/[^\w .()#-]/g, "_").trim() || ref;
+    res.download(path, /\.(3mf|gcode|bgcode)$/i.test(name) ? name : `${name}.3mf`);
+  }
+
   @GET()
   @route("/units/:ref/suggestions")
   async suggestions(req: Request, res: Response) {
@@ -115,6 +140,68 @@ export class HeartfeltController {
         palette,
       ),
     );
+  }
+
+  /**
+   * For every printer that is free or finished: the website units best worth printing on it next, by how many
+   * of the colours it already has loaded. Keyed by printer id.
+   */
+  @GET()
+  @route("/next-prints")
+  async nextPrints(_req: Request, res: Response) {
+    const [live, farm, orders, palette] = await Promise.all([
+      this.liveStatusService.listLive(),
+      this.farmDispatchService.listStatus(),
+      this.heartfeltSyncService.listOrders(false),
+      this.heartfeltSyncService.palette(),
+    ]);
+    const farmById = new Map(farm.map((f) => [f.printerId, f]));
+    // Units already on a printer (including one that just finished and is not marked printed yet)
+    const onPrinter = new Set(live.flatMap((p) => p.order?.units.map((u) => u.ref) ?? []));
+    const candidates: NextPrintCandidate[] = orders
+      .filter((o) => o.status === "paid")
+      .flatMap((o) =>
+        o.units
+          .filter(
+            (u) =>
+              !u.removed &&
+              u.stage === "ready_for_print" &&
+              u.fileState === "ready" &&
+              (u.printStatus === null || u.printStatus === "failed") &&
+              !["QUEUED", "PRINTING", "PAUSED"].includes(u.jobStatus ?? "") &&
+              !onPrinter.has(u.ref),
+          )
+          .map((u) => ({
+            ref: u.ref,
+            orderNumber: o.number,
+            customerName: o.customerName,
+            itemName: u.itemName,
+            shipBy: o.shipBy,
+            operationsUrl: u.operationsUrl,
+            printerModel: u.printerModel,
+            filaments: u.filaments,
+          })),
+      );
+    const result: Record<number, NextPrintSuggestion[]> = {};
+    for (const p of live) {
+      if (!p.enabled || !p.online || ["printing", "paused"].includes(p.state)) continue;
+      result[p.printerId] = suggestNextPrints(
+        {
+          printerId: p.printerId,
+          name: p.name,
+          enabled: p.enabled,
+          online: p.online,
+          state: p.state,
+          remainingSeconds: p.remainingSeconds,
+          printerModel: farmById.get(p.printerId)?.printerModel ?? null,
+          bedClear: farmById.get(p.printerId)?.bedClear ?? false,
+          loaded: p.filaments,
+        },
+        candidates,
+        palette,
+      );
+    }
+    res.send(result);
   }
 
   private async unitDto(ref: string) {
