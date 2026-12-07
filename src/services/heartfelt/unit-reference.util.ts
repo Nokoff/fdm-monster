@@ -5,6 +5,8 @@
  * - Production labels still in use look like "0040 - 3. Amahle (2).gcode.3mf": order 0040, label 3
  * - A figurine's base starts with "BASE": "BASE ORD-0040-1.gcode". It links to the order only, never to a unit, so
  *   printing a base is not reported to the website as a print of the figurine
+ * - A figurine file may start with "FIGURINE": "FIGURINE 0040 - 3. Amahle.gcode". The word is skipped when matching,
+ *   so names with and without it match the same way
  */
 
 export interface UnitRefParts {
@@ -24,6 +26,20 @@ const REF_PATTERN = /ORD-(\d+)-(\d+)/g;
 const LEGACY_PATTERN = /^\s*(\d{2,})\s*-\s*(\d+)\s*[.)]/;
 const LEGACY_ORDER_ONLY = /^\s*(\d{2,})\s*-\s/;
 const BASE_PREFIX = /^\s*base[\s_-]+/i;
+const FIGURINE_PREFIX = /^\s*figurine[\s_-]+/i;
+
+const baseName = (fileName: string) => fileName.split(/[\\/]/).pop() ?? fileName;
+
+/** A file name without its folders and without the optional "FIGURINE" word */
+export function figurineName(fileName: string): string {
+  return baseName(fileName).replace(FIGURINE_PREFIX, "");
+}
+
+/** Which part of a unit a file name says it is; null when it does not say */
+export function namedPart(fileName?: string | null): "figurine" | "base" | null {
+  const name = baseName(fileName ?? "");
+  return BASE_PREFIX.test(name) ? "base" : FIGURINE_PREFIX.test(name) ? "figurine" : null;
+}
 
 /** "0040" and "40" are the same order */
 export function sameOrderNumber(a: string | number, b: string | number): boolean {
@@ -39,8 +55,8 @@ export function formatUnitRef(orderNumber: string, seq: number): string {
 
 export function parseFileName(fileName?: string | null): FileNameMatch {
   if (!fileName) return { refs: [], legacy: null };
-  const name = fileName.split(/[\\/]/).pop() ?? fileName;
-  if (!BASE_PREFIX.test(name)) return parseName(name);
+  const name = baseName(fileName);
+  if (!BASE_PREFIX.test(name)) return parseName(figurineName(name));
   const { refs, legacy } = parseName(name.replace(BASE_PREFIX, ""));
   const order = refs[0]?.order ?? legacy?.order;
   return { refs: [], legacy: order ? { order, labelSeq: null } : null };

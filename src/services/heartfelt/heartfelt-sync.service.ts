@@ -21,7 +21,14 @@ import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { BadRequestException, NotFoundException } from "@/exceptions/runtime.exceptions";
 import { HeartfeltClient, HeartfeltHttpError } from "./heartfelt.client";
 import { readPrintFileFilaments } from "./print-file-filaments";
-import { parseFileName, sameOrderNumber, sameUnitRef, storageFileName } from "./unit-reference.util";
+import {
+  figurineName,
+  namedPart,
+  parseFileName,
+  sameOrderNumber,
+  sameUnitRef,
+  storageFileName,
+} from "./unit-reference.util";
 import { nearestPaletteName } from "./colour.util";
 import {
   EXPECTED_STAGE_AFTER,
@@ -71,7 +78,7 @@ export const STAGE_LABELS: Record<string, string> = {
   awaiting_print_approval: "Awaiting Final Approval",
   print_fix: "Waiting for print fix",
   ready_for_print: "Ready to Print",
-  printing: "Printing",
+  printing: "Printing Figurine",
   printing_base: "Printing Base",
   qa: "Assembly and QA",
   completed: "Completed",
@@ -187,6 +194,8 @@ export interface FileOrderMatch {
   customerName: string;
   shipBy: string | null;
   matchedBy: "ref" | "label" | "order";
+  /** Whether the printer is on a figurine or on a base; null when the file name does not tell */
+  part: "figurine" | "base" | null;
   units: {
     ref: string;
     itemName: string | null;
@@ -710,11 +719,11 @@ export class HeartfeltSyncService {
    * version 1 when that is the only version the website has sent; otherwise unknown.
    */
   fileVersionFor(u: HeartfeltUnit, fileName: string | null): number | null {
-    const base = (fileName ?? "").split(/[\\/]/).pop() ?? "";
+    const base = figurineName(fileName ?? "");
     const m = /\sv(\d+)(?=[\s._-]|$)/i.exec(base);
     if (m) return Number(m[1]);
     // The farm names its downloads "<file_base>[ hash]<ext>" and only adds " vN" from version 2
-    const own = storageFileName(u.fileBase ?? "", "x.gcode")
+    const own = figurineName(storageFileName(u.fileBase ?? "", "x.gcode"))
       .replace(/\.gcode$/, "")
       .toLowerCase();
     if (own && base.toLowerCase().startsWith(`${own}.`)) return 1;
@@ -765,6 +774,7 @@ export class HeartfeltSyncService {
       customerName: m.order.customerName,
       shipBy: m.order.shipBy,
       matchedBy: m.matchedBy,
+      part: namedPart(fileName) ?? (m.units.length ? "figurine" : null),
       units: m.units.map((u) => ({
         ref: u.ref,
         itemName: u.itemName,

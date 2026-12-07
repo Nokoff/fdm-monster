@@ -13,7 +13,7 @@ import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt
 import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
 import type { LiveStatusService } from "@/services/farm/live-status.service";
 import type { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
-import { parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
+import { namedPart, parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
 import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
 import { colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
@@ -50,6 +50,16 @@ describe("unit references in file names", () => {
     // Only a leading word counts: "base" in a name or a longer word is still the figurine
     expect(parseFileName("ORD-0040-1 Home Base.gcode").refs.map((r) => r.seq)).toEqual([1]);
     expect(parseFileName("Baseball ORD-0040-1.gcode").refs.map((r) => r.seq)).toEqual([1]);
+  });
+
+  it("skips the FIGURINE word, so a name matches with or without it", () => {
+    expect(parseFileName("FIGURINE ORD-0040-1 Thandi M.gcode").refs.map((r) => r.seq)).toEqual([1]);
+    expect(parseFileName("gcodes/Figurine_0040 - 3. Amahle.gcode.3mf").legacy).toEqual({ order: "0040", labelSeq: 3 });
+    expect(parseFileName("FIGURINE - 0040 - Amahle.gcode").legacy).toEqual({ order: "0040", labelSeq: null });
+    expect(namedPart("figurine ORD-0040-1.gcode")).toBe("figurine");
+    expect(namedPart("gcodes/BASE ORD-0040-1.gcode")).toBe("base");
+    expect(namedPart("Figurine_PLA_3h10m.gcode")).toBe("figurine");
+    expect(namedPart("ORD-0040-1 Figurine.gcode")).toBeNull();
   });
 
   it("compares order numbers regardless of padding and builds safe storage names", () => {
@@ -890,13 +900,15 @@ describe("Heartfelt website orders", () => {
       expect(await statusService.flush()).toMatchObject({ sent: 3, stageMismatch: 1 });
       expect(await messages("ORD-0044-2")).toEqual([]);
       expect(await messages("ORD-0044-3")).toEqual([]);
-      expect(await messages("ORD-0044-4")).toEqual(["The website kept this unit at Printing after the printed event"]);
+      expect(await messages("ORD-0044-4")).toEqual([
+        "The website kept this unit at Printing Figurine after the printed event",
+      ]);
 
       // Later polls: flagged while the website still shows the unit printing, not once it has moved on
       await events.update({ orderId: "hc_0044" }, { sentAt: new Date(Date.now() - 10 * 60_000) });
       await poll(5, ["printing_base", "printing", "qa", "printing"]);
       expect(await messages("ORD-0044-2")).toEqual([
-        "The website still shows this unit at Printing after the printed event",
+        "The website still shows this unit at Printing Figurine after the printed event",
       ]);
       await poll(6, ["printing_base", "printing_base", "qa", "printing"]);
       expect(await messages("ORD-0044-2")).toEqual([]);
@@ -925,8 +937,14 @@ describe("Heartfelt website orders", () => {
       expect(await sync.describeFile(base, "printing")).toMatchObject({
         orderNumber: "0044",
         matchedBy: "order",
+        part: "base",
         units: [],
       });
+      expect(await sync.describeFile("ORD-0044-1 Thandi M.gcode")).toMatchObject({ part: "figurine" });
+      expect(await sync.describeFile("0044 - Thandi M.gcode")).toMatchObject({ part: null });
+      // A file named with the word still tells its version
+      const named = "FIGURINE ORD-0044-1 Thandi M.gcode.3mf";
+      expect((await sync.describeFile(named))?.units[0].printingVersion).toBe(1);
     });
   });
 });
