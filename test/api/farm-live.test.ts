@@ -3,7 +3,12 @@ import type { AddressInfo } from "node:net";
 import { setupTestApp } from "../test-server";
 import { AppConstants } from "@/server.constants";
 import { MoonrakerType } from "@/services/printer-api.interface";
-import { mapBambuState, mapMoonrakerStatus, normalizeColor } from "@/services/farm/live-status.mapper";
+import {
+  describeBambuError,
+  mapBambuState,
+  mapMoonrakerStatus,
+  normalizeColor,
+} from "@/services/farm/live-status.mapper";
 import type { Test } from "supertest";
 import type TestAgent from "supertest/lib/agent";
 
@@ -210,12 +215,20 @@ describe("live status mapping", () => {
     });
     expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0x07ff8011 })).toMatchObject({
       printerState: "paused",
-      stateMessage: "Filament runout (07FF 8011)",
+      stateMessage: "External filament has run out; please load a new filament (07FF 8011)",
     });
     expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0x0300800a })).toMatchObject({
       printerState: "error",
-      stateMessage: "Error 0300 800A",
+      stateMessage: "A Filament pile-up was detected by AI Print Monitoring (0300 800A)",
+      stateText: "A Filament pile-up was detected by AI Print Monitoring (0300 800A)",
     });
+    // A pause by a person carries 0300 8001: a plain pause, not a fault
+    expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0x03008001 })).toMatchObject({
+      printerState: "paused",
+      stateMessage: null,
+    });
+    // A code Bambu has no text for keeps the bare code
+    expect(describeBambuError(0x0300ffff)).toBe("Error 0300 FFFF");
     expect(mapBambuState({ ...p1sState, gcode_state: "FAILED" }).printerState).toBeNull();
     expect(mapBambuState({ ...p1sState, gcode_state: "IDLE", print_error: 1 }).printerState).toBeNull();
 

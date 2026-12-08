@@ -2,6 +2,7 @@
  * Farm fork: turns printer-native status (Moonraker objects, Bambu MQTT state) into one shape for the
  * Live dashboard. Pure functions so they can be unit tested without printers.
  */
+import { BAMBU_ERROR_TEXT } from "./bambu-error-text";
 
 export type LiveState = "printing" | "paused" | "idle" | "complete" | "cancelled" | "error" | "offline" | "unknown";
 
@@ -167,8 +168,21 @@ export function bambuErrorCode(printError: number): string {
   return `${hex.slice(0, 4)} ${hex.slice(4)}`;
 }
 
+/**
+ * A Bambu print_error in plain words with its code, e.g. "The nozzle is clogged with filament (0300 8016)". Codes
+ * without a known text read "Error 0300 4015".
+ */
+export function describeBambuError(printError: number): string {
+  const code = bambuErrorCode(printError);
+  const text = BAMBU_ERROR_TEXT[code];
+  return text ? `${text} (${code})` : `Error ${code}`;
+}
+
 /** Bambu filament runout codes end in 8011 (0700 8011 for an AMS slot, 07FF 8011 for the external spool) */
 const BAMBU_RUNOUT = 0x8011;
+
+/** Pauses by a person: 0300 8001 "Job was paused by the user" (also set when paused from this app) */
+const BAMBU_USER_PAUSE = 0x03008001;
 
 /**
  * Bambu reports a pause by a person and a pause by the printer both as PAUSE; print_error tells them apart. A runout
@@ -179,11 +193,15 @@ function bambuPrinterState(state: LiveState, printError: unknown): Pick<LiveJob,
   if (state === "printing") return { printerState: "printing", stateMessage: null };
   if (state !== "paused") return { printerState: null, stateMessage: null };
   const code = typeof printError === "number" && Number.isFinite(printError) ? printError : 0;
-  if (!code) return { printerState: "paused", stateMessage: null };
+  if (!code || code >>> 0 === BAMBU_USER_PAUSE) return { printerState: "paused", stateMessage: null };
   if ((code & 0xffff) === BAMBU_RUNOUT) {
-    return { printerState: "paused", stateMessage: `Filament runout (${bambuErrorCode(code)})` };
+    const text = BAMBU_ERROR_TEXT[bambuErrorCode(code)];
+    return {
+      printerState: "paused",
+      stateMessage: text ? describeBambuError(code) : `Filament runout (${bambuErrorCode(code)})`,
+    };
   }
-  return { printerState: "error", stateMessage: `Error ${bambuErrorCode(code)}` };
+  return { printerState: "error", stateMessage: describeBambuError(code) };
 }
 
 /** Bambu Lab LAN MQTT `print` payload (merged pushall state). */
@@ -252,7 +270,7 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
   const remaining = active && typeof p.mc_remaining_time === "number" ? p.mc_remaining_time * 60 : null;
   return {
     state,
-    stateText: p.print_error ? `Error ${p.print_error}` : null,
+    stateText: typeof p.print_error === "number" && p.print_error ? describeBambuError(p.print_error) : null,
     fileName: active || state === "complete" ? p.subtask_name || p.gcode_file || null : null,
     progress: active && typeof p.mc_percent === "number" ? p.mc_percent : null,
     ...bambuPrinterState(state, p.print_error),
