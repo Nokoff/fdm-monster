@@ -716,6 +716,96 @@ describe("Heartfelt website orders", () => {
     expect(isoWithOffset(new Date(0))).toMatch(/^19(69|70)-/);
   });
 
+  it("sends print progress after the printing event, throttled, and never retries it", async () => {
+    await statusService.flush();
+    statusPosts.length = 0;
+    let clock = Date.now();
+    statusService.now = () => clock;
+    const fileName = "FIGURINE ORD-0042-1 A v3.gcode.3mf";
+    const tick = async (
+      progress: number,
+      printerState: "printing" | "paused" | "error" = "printing",
+      stateMessage: string | null = null,
+    ) => {
+      await new Promise((r) => setTimeout(r, 2)); // a newer read than the last
+      await sync.trackPrints([
+        {
+          printerId: 9,
+          printerName: "Kitchen Counter",
+          state: printerState === "printing" ? "printing" : "paused",
+          fileName,
+          progress,
+          printerState,
+          stateMessage,
+        },
+      ]);
+      return statusService.flush();
+    };
+    const sent = () => statusPosts.flatMap((b) => b.events);
+
+    try {
+      // The printing event goes first, then the first progress straight away
+      expect(await tick(10.4)).toMatchObject({ sent: 1, progressSent: 1 });
+      expect(statusPosts.map((b) => b.events.map((e: any) => e.status))).toEqual([["printing"], ["progress"]]);
+      const first = sent()[1];
+      expect(first).toMatchObject({
+        unit_ref: "ORD-0042-1",
+        order_id: "hc_0042",
+        status: "progress",
+        progress: 10,
+        printer_state: "printing",
+        file_version: 3,
+        printer: "Kitchen Counter",
+        file_name: fileName,
+      });
+      expect(first).not.toHaveProperty("state_message");
+      expect(first.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+      expect(Date.parse(first.at)).toBeGreaterThanOrEqual(Date.parse(sent()[0].at));
+
+      // Under 5 points: nothing; 5 points but within a minute: nothing; after a minute: sent
+      expect(await tick(12)).toMatchObject({ progressSent: 0 });
+      clock += 30_000;
+      expect(await tick(16)).toMatchObject({ progressSent: 0 });
+      clock += 31_000;
+      expect(await tick(16)).toMatchObject({ progressSent: 1 });
+      expect(sent().at(-1)).toMatchObject({ progress: 16, printer_state: "printing" });
+
+      // A change of state goes straight away, with the printer's message
+      expect(await tick(16, "paused", "Filament runout")).toMatchObject({ progressSent: 1 });
+      expect(sent().at(-1)).toMatchObject({ progress: 16, printer_state: "paused", state_message: "Filament runout" });
+      expect(await tick(16, "paused", "Filament runout")).toMatchObject({ progressSent: 0 });
+      // Unchanged for 5 minutes: sent again
+      clock += 5 * 60_000;
+      expect(await tick(16, "paused", "Filament runout")).toMatchObject({ progressSent: 1 });
+
+      // A failed send is not queued: the next tick sends the current value with a new event_id
+      statusFail = true;
+      const posts = statusPosts.length;
+      expect(await tick(17, "error", "Error 0300 800A")).toMatchObject({ progressSent: 0, failed: false });
+      expect(await events.countBy({ state: "pending" })).toBe(0);
+      const failedId = sent().at(-1).event_id;
+      statusFail = false;
+      expect(await tick(18)).toMatchObject({ progressSent: 1 });
+      expect(statusPosts).toHaveLength(posts + 2);
+      expect(sent().at(-1)).toMatchObject({ progress: 18, printer_state: "printing" });
+      expect(sent().at(-1)).not.toHaveProperty("state_message");
+      expect(sent().at(-1).event_id).not.toBe(failedId);
+      const ids = sent()
+        .filter((e) => e.status === "progress")
+        .map((e) => e.event_id);
+      expect(new Set(ids).size).toBe(ids.length);
+
+      // printed ends it: no progress after it
+      await sync.trackPrints([{ printerId: 9, printerName: "Kitchen Counter", state: "complete", fileName }]);
+      expect(await statusService.flush()).toMatchObject({ sent: 1, progressSent: 0 });
+      expect(sent().at(-1)).toMatchObject({ status: "printed" });
+      clock += 10 * 60_000;
+      expect(await statusService.flush()).toMatchObject({ sent: 0, progressSent: 0 });
+    } finally {
+      statusService.now = () => Date.now();
+    }
+  });
+
   it("validates unit references", async () => {
     await request.post(`${api}/units/nope/queue`).expect(400);
     await request.post(`${api}/units/ORD-9999-1/queue`).expect(404);

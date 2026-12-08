@@ -232,6 +232,11 @@ export interface LivePrintSample {
   printerName?: string | null;
   /** Seconds the current print has run, to date a `printing` event from when it started */
   elapsedSeconds?: number | null;
+  /** Percent printed (0-100) */
+  progress?: number | null;
+  /** printing, paused or error while a print runs; without it (and without progress) no progress is sent */
+  printerState?: "printing" | "paused" | "error" | null;
+  stateMessage?: string | null;
 }
 
 /** Farm fork: pulls website orders, fetches their approved print files and follows their prints. */
@@ -886,11 +891,28 @@ export class HeartfeltSyncService {
   /** Updates units from what the printers are printing now. Returns the refs that changed. */
   async trackPrints(samples: LivePrintSample[]): Promise<string[]> {
     const changed: string[] = [];
+    const readAt = new Date();
     for (const p of samples) {
       if (!p.fileName) continue;
       const match = await this.matchFileName(p.fileName);
       if (!match) continue;
+      // Base files match no units, so only figurine prints report progress
+      const running = p.state === "printing" || p.state === "paused";
+      const reportsProgress = running && (!!p.printerState || typeof p.progress === "number");
       for (const u of match.units) {
+        if (reportsProgress) {
+          this.heartfeltStatusService.reportProgress({
+            unitRef: u.ref,
+            orderId: u.orderId,
+            progress: typeof p.progress === "number" ? p.progress : null,
+            printerState: p.printerState ?? (p.state === "paused" ? "paused" : "printing"),
+            stateMessage: p.stateMessage ?? null,
+            fileVersion: match.matchedBy === "ref" ? this.fileVersionFor(u, p.fileName) : null,
+            printer: p.printerName ?? (await this.printerName(p.printerId)),
+            fileName: p.fileName,
+            at: readAt,
+          });
+        }
         const previous = u.printStatus;
         let next: string | null = u.printStatus;
         if (p.state === "printing" || p.state === "paused") next = "printing";
@@ -919,7 +941,8 @@ export class HeartfeltSyncService {
             printer: p.printerName ?? (await this.printerName(p.printerId)),
             fileName: p.fileName,
             fileVersion: match.matchedBy === "ref" ? this.fileVersionFor(u, p.fileName) : null,
-            at: new Date(Date.now() - (Number.isFinite(elapsed) && elapsed > 0 ? elapsed * 1000 : 0)),
+            // From the same read as its progress, so that progress is never older than this event
+            at: new Date(readAt.getTime() - (Number.isFinite(elapsed) && elapsed > 0 ? elapsed * 1000 : 0)),
           });
         }
       }

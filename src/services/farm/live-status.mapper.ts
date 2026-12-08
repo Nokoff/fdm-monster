@@ -5,6 +5,9 @@
 
 export type LiveState = "printing" | "paused" | "idle" | "complete" | "cancelled" | "error" | "offline" | "unknown";
 
+/** How a running print is going, as the website's print progress wants it: only set while printing or paused */
+export type LivePrinterState = "printing" | "paused" | "error";
+
 export interface LiveTemperature {
   name: string;
   current: number | null;
@@ -31,6 +34,13 @@ export interface LiveJob {
   stateText: string | null;
   fileName: string | null;
   progress: number | null;
+  /**
+   * printing, paused (by a person or by the printer, e.g. filament runout) or error (a fault that stops the print
+   * until someone acts); null when no print is running
+   */
+  printerState: LivePrinterState | null;
+  /** Why it is paused or in error, as the printer reports it */
+  stateMessage: string | null;
   elapsedSeconds: number | null;
   remainingSeconds: number | null;
   layer: number | null;
@@ -128,6 +138,9 @@ export function mapMoonrakerStatus(status: Record<string, any>, meta?: Moonraker
     stateText: ps.message || null,
     fileName: active || state === "complete" ? ps.filename || null : null,
     progress,
+    // Klipper's own error state ends the print (reported as failed); a pause, including a runout, can be resumed
+    printerState: state === "printing" ? "printing" : state === "paused" ? "paused" : null,
+    stateMessage: state === "paused" ? ps.message || null : null,
     elapsedSeconds: elapsed,
     remainingSeconds: remaining,
     layer: ps.info?.current_layer ?? null,
@@ -148,6 +161,31 @@ const BAMBU_STATES: Record<string, LiveState> = {
   FAILED: "error",
 };
 
+/** A Bambu print_error as the printer and app show it, e.g. 117473297 → "0700 8011" */
+export function bambuErrorCode(printError: number): string {
+  const hex = (printError >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  return `${hex.slice(0, 4)} ${hex.slice(4)}`;
+}
+
+/** Bambu filament runout codes end in 8011 (0700 8011 for an AMS slot, 07FF 8011 for the external spool) */
+const BAMBU_RUNOUT = 0x8011;
+
+/**
+ * Bambu reports a pause by a person and a pause by the printer both as PAUSE; print_error tells them apart. A runout
+ * (or no error) is a pause; any other error is a fault that waits for someone. print_error is often stale while
+ * printing or idle, so it is only read during a pause. FAILED ends the print and is reported as failed instead.
+ */
+function bambuPrinterState(state: LiveState, printError: unknown): Pick<LiveJob, "printerState" | "stateMessage"> {
+  if (state === "printing") return { printerState: "printing", stateMessage: null };
+  if (state !== "paused") return { printerState: null, stateMessage: null };
+  const code = typeof printError === "number" && Number.isFinite(printError) ? printError : 0;
+  if (!code) return { printerState: "paused", stateMessage: null };
+  if ((code & 0xffff) === BAMBU_RUNOUT) {
+    return { printerState: "paused", stateMessage: `Filament runout (${bambuErrorCode(code)})` };
+  }
+  return { printerState: "error", stateMessage: `Error ${bambuErrorCode(code)}` };
+}
+
 /** Bambu Lab LAN MQTT `print` payload (merged pushall state). */
 export function mapBambuState(p: Record<string, any> | null | undefined): LiveJob {
   if (!p) {
@@ -156,6 +194,8 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
       stateText: null,
       fileName: null,
       progress: null,
+      printerState: null,
+      stateMessage: null,
       elapsedSeconds: null,
       remainingSeconds: null,
       layer: null,
@@ -215,6 +255,7 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
     stateText: p.print_error ? `Error ${p.print_error}` : null,
     fileName: active || state === "complete" ? p.subtask_name || p.gcode_file || null : null,
     progress: active && typeof p.mc_percent === "number" ? p.mc_percent : null,
+    ...bambuPrinterState(state, p.print_error),
     elapsedSeconds: null,
     remainingSeconds: remaining,
     layer: active ? (p.layer_num ?? null) : null,

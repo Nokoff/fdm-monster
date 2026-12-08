@@ -43,6 +43,9 @@ export class HeartfeltSyncTask implements TaskService {
           state: p.state,
           fileName: p.fileName,
           elapsedSeconds: p.elapsedSeconds,
+          progress: p.progress,
+          printerState: p.printerState,
+          stateMessage: p.stateMessage,
         })),
       );
     } catch (e) {

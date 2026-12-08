@@ -25,6 +25,44 @@ export interface NewStatusEvent {
   at: Date;
 }
 
+export type ProgressPrinterState = "printing" | "paused" | "error";
+
+/** What a printer reports about a figurine print it is running, every tick */
+export interface ProgressSample {
+  unitRef: string;
+  orderId: string;
+  /** Percent printed (0-100), null when the printer does not say */
+  progress: number | null;
+  printerState: ProgressPrinterState;
+  stateMessage: string | null;
+  fileVersion: number | null;
+  printer: string | null;
+  fileName: string | null;
+  /** When the printer status was read */
+  at: Date;
+}
+
+export interface ProgressEntry {
+  current: ProgressSample;
+  lastSent: {
+    progress: number | null;
+    printerState: ProgressPrinterState;
+    stateMessage: string | null;
+    sampledAt: number;
+    sentAt: number;
+  } | null;
+}
+
+/** Send progress when it moved this much since the last one sent for the print... */
+export const PROGRESS_STEP = 5;
+/** ...or this long has passed since then... */
+export const PROGRESS_HEARTBEAT_MS = 5 * 60_000;
+/** ...but no more often than this, except for a change of printer state, which goes straight away */
+export const PROGRESS_MIN_INTERVAL_MS = 60_000;
+/** Forget a print the printers have not reported for this long (printer offline, file removed) */
+const PROGRESS_FORGET_MS = 60 * 60_000;
+const STATE_MESSAGE_MAX = 200;
+
 export interface StatusSyncSummary {
   enabled: boolean;
   pending: number;
@@ -65,6 +103,8 @@ export interface FlushResult {
   unknownUnit: boolean;
   /** Accepted events whose returned stage is not what the event should have produced */
   stageMismatch: number;
+  /** progress events the website accepted (applied or ignored as older) */
+  progressSent: number;
 }
 
 const BACKOFF_START_MS = 30_000;
@@ -95,6 +135,10 @@ export class HeartfeltStatusService {
   private lastSentAt: Date | null = null;
   private lastError: string | null = null;
   private lastSeq = 0;
+  /** Newest progress per unit; kept in memory only, never queued or retried */
+  private readonly progress = new Map<string, ProgressEntry>();
+  /** The clock, replaceable in tests */
+  now = () => Date.now();
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -128,7 +172,25 @@ export class HeartfeltStatusService {
       }),
     );
     this.logger.log(`Queued website status ${event.status} for ${event.unitRef}`);
+    // printed and failed clear the website's progress; a new printing starts it again from its first sample
+    if (event.status === "printing") {
+      const entry = this.progress.get(event.unitRef);
+      if (entry) entry.lastSent = null;
+    } else {
+      this.progress.delete(event.unitRef);
+    }
     return saved;
+  }
+
+  /**
+   * Notes the latest progress of a figurine print. It is sent by flush(), after the unit's queued events, when it
+   * moved by PROGRESS_STEP points, PROGRESS_HEARTBEAT_MS passed or the printer state changed.
+   */
+  reportProgress(sample: ProgressSample) {
+    if (!this.isEnabled()) return;
+    const entry = this.progress.get(sample.unitRef);
+    if (entry) entry.current = sample;
+    else this.progress.set(sample.unitRef, { current: sample, lastSent: null });
   }
 
   /** Sends due events, one batch request at a time, until none are due or a request fails. */
@@ -138,8 +200,22 @@ export class HeartfeltStatusService {
   }
 
   private async doFlush(): Promise<FlushResult> {
-    const result: FlushResult = { sent: 0, rejected: 0, failed: false, unknownUnit: false, stageMismatch: 0 };
+    const result: FlushResult = {
+      sent: 0,
+      rejected: 0,
+      failed: false,
+      unknownUnit: false,
+      stageMismatch: 0,
+      progressSent: 0,
+    };
     if (!this.isEnabled()) return result;
+    await this.flushQueued(result);
+    // While the website cannot be reached, progress waits for the next tick with whatever is current then
+    if (!result.failed) await this.flushProgress(result);
+    return result;
+  }
+
+  private async flushQueued(result: FlushResult): Promise<FlushResult> {
     for (;;) {
       // Oldest first; while the oldest waits out its backoff, newer events wait behind it to keep the order
       const due = await this.eventRepository.find({
@@ -217,6 +293,62 @@ export class HeartfeltStatusService {
     }
   }
 
+  /** Sends the progress that is due, after the queued events. A failed request is not retried. */
+  private async flushProgress(result: FlushResult) {
+    if (!this.progress.size) return;
+    const now = this.now();
+    // A unit whose printing event still waits out a retry gets no progress yet: the website shows it only once printing
+    const waiting = new Set(
+      (await this.eventRepository.find({ where: { state: "pending" }, select: { unitRef: true } })).map(
+        (e) => e.unitRef,
+      ),
+    );
+    const due: ProgressEntry[] = [];
+    for (const [ref, entry] of this.progress) {
+      if (now - entry.current.at.getTime() > PROGRESS_FORGET_MS) {
+        this.progress.delete(ref);
+        continue;
+      }
+      if (!waiting.has(ref) && progressDue(entry, now)) due.push(entry);
+    }
+
+    for (let i = 0; i < due.length; i += STATUS_BATCH_LIMIT) {
+      const batch = due.slice(i, i + STATUS_BATCH_LIMIT);
+      const bodies = batch.map((e) => progressBody(e.current));
+      let replies: HeartfeltStatusResult[];
+      try {
+        replies = await this.heartfeltClient.sendStatus(bodies);
+      } catch (e) {
+        const message = (e as Error).message;
+        if (e instanceof HeartfeltHttpError && e.status === 400) {
+          // Resending the same values cannot help; wait for the next change or heartbeat
+          batch.forEach((entry) => markSent(entry, now));
+          this.logger.error(`Website rejected a progress batch of ${batch.length}: ${message}`);
+          continue;
+        }
+        this.logger.warn(
+          `Sending ${batch.length} progress event(s) failed; the next tick sends the current value: ${message}`,
+        );
+        return;
+      }
+      const byId = new Map(replies.filter((r) => r?.event_id).map((r) => [r.event_id!, r]));
+      batch.forEach((entry, j) => {
+        const reply = byId.get(bodies[j].event_id) ?? replies[j];
+        if (!reply) return; // no answer: the next tick tries again with the current value
+        markSent(entry, now);
+        if (reply.ok) {
+          result.progressSent++;
+        } else {
+          if (reply.error === "unknown_unit") result.unknownUnit = true;
+          this.logger.warn(
+            `Website rejected progress for ${entry.current.unitRef}: ${reply.error}${reply.message ? ` (${reply.message})` : ""}`,
+          );
+        }
+      });
+      this.lastSentAt = new Date();
+    }
+  }
+
   private reject(ev: HeartfeltStatusEvent, reply: HeartfeltStatusResult) {
     ev.state = "rejected";
     ev.result = reply as any;
@@ -261,6 +393,60 @@ export class HeartfeltStatusService {
   async listEvents(limit = 50): Promise<HeartfeltStatusEvent[]> {
     return this.eventRepository.find({ order: { seq: "DESC" }, take: Math.min(Math.max(limit, 1), 500) });
   }
+}
+
+/** Due on the first sample of a print, a change of printer state, a 5-point move or the 5-minute heartbeat */
+export function progressDue(entry: ProgressEntry, now: number): boolean {
+  const { current: c, lastSent: s } = entry;
+  if (!s) return true;
+  if (c.at.getTime() <= s.sampledAt) return false; // nothing newer from the printer
+  if (c.printerState !== s.printerState || stateMessage(c) !== s.stateMessage) return true;
+  if (now - s.sentAt < PROGRESS_MIN_INTERVAL_MS) return false;
+  const p = roundProgress(c.progress);
+  if (p !== null && (s.progress === null || Math.abs(p - s.progress) >= PROGRESS_STEP)) return true;
+  return now - s.sentAt >= PROGRESS_HEARTBEAT_MS;
+}
+
+function markSent(entry: ProgressEntry, now: number) {
+  const c = entry.current;
+  entry.lastSent = {
+    progress: roundProgress(c.progress) ?? entry.lastSent?.progress ?? null,
+    printerState: c.printerState,
+    stateMessage: stateMessage(c),
+    sampledAt: c.at.getTime(),
+    sentAt: now,
+  };
+}
+
+function roundProgress(progress: number | null): number | null {
+  return typeof progress === "number" && Number.isFinite(progress)
+    ? Math.min(100, Math.max(0, Math.round(progress)))
+    : null;
+}
+
+/** The message only belongs with a pause or an error; printing clears it on the website */
+function stateMessage(c: ProgressSample): string | null {
+  const text = c.printerState === "printing" ? "" : (c.stateMessage ?? "").trim();
+  return text ? text.slice(0, STATE_MESSAGE_MAX) : null;
+}
+
+/** A progress event: fresh event_id each time; without progress the website keeps the last percent */
+function progressBody(c: ProgressSample): HeartfeltStatusEventBody {
+  const progress = roundProgress(c.progress);
+  const message = stateMessage(c);
+  return {
+    event_id: randomUUID(),
+    unit_ref: c.unitRef,
+    order_id: c.orderId,
+    status: "progress",
+    ...(progress !== null ? { progress } : {}),
+    printer_state: c.printerState,
+    ...(message ? { state_message: message } : {}),
+    file_version: c.fileVersion,
+    printer: c.printer,
+    file_name: c.fileName,
+    at: isoWithOffset(c.at),
+  };
 }
 
 function backoffMs(attempts: number) {

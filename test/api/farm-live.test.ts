@@ -199,6 +199,35 @@ describe("live status mapping", () => {
     expect(mapBambuState(null).state).toBe("offline");
   });
 
+  it("tells a pause from a runout and from a fault, for the website's print progress", () => {
+    expect(mapBambuState({ ...p1sState, print_error: 50348044 })).toMatchObject({
+      printerState: "printing",
+      stateMessage: null,
+    });
+    expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0 })).toMatchObject({
+      printerState: "paused",
+      stateMessage: null,
+    });
+    expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0x07ff8011 })).toMatchObject({
+      printerState: "paused",
+      stateMessage: "Filament runout (07FF 8011)",
+    });
+    expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0x0300800a })).toMatchObject({
+      printerState: "error",
+      stateMessage: "Error 0300 800A",
+    });
+    expect(mapBambuState({ ...p1sState, gcode_state: "FAILED" }).printerState).toBeNull();
+    expect(mapBambuState({ ...p1sState, gcode_state: "IDLE", print_error: 1 }).printerState).toBeNull();
+
+    const paused = mapMoonrakerStatus({
+      ...u1Status,
+      print_stats: { ...u1Status.print_stats, state: "paused", message: "Filament runout on T1" },
+    });
+    expect(paused).toMatchObject({ printerState: "paused", stateMessage: "Filament runout on T1" });
+    expect(mapMoonrakerStatus(u1Status)).toMatchObject({ printerState: "printing", stateMessage: null });
+    expect(mapMoonrakerStatus({ print_stats: { state: "error", message: "MCU shutdown" } }).printerState).toBeNull();
+  });
+
   it("keeps the AMS tray in the nozzle while idle", () => {
     const idle = mapBambuState({ ...p1sState, gcode_state: "IDLE" });
     expect(idle.filaments.every((f) => !f.active)).toBe(true);

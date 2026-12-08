@@ -25,7 +25,13 @@ export interface HeartfeltStatusEventBody {
   event_id: string;
   unit_ref: string;
   order_id: string;
-  status: "printing" | "printed" | "failed";
+  status: "printing" | "printed" | "failed" | "progress";
+  /** Percent printed, 0-100; only on printing and progress */
+  progress?: number;
+  /** printing (the default), paused or error; only on printing and progress */
+  printer_state?: "printing" | "paused" | "error";
+  /** Why it is paused or in error, up to 200 characters */
+  state_message?: string;
   file_version: number | null;
   printer: string | null;
   file_name: string | null;
