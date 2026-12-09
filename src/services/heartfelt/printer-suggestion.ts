@@ -1,6 +1,6 @@
 import type { HeartfeltFilament } from "@/entities/heartfelt.entity";
 import { printerModelMatches } from "@/services/farm/printer-model.util";
-import { colourRangeText, takesColours } from "@/services/farm/colour-routing";
+import { colourRangeText, takesColours, unitColourCount } from "@/services/farm/colour-routing";
 import { COLOUR_MATCH_DISTANCE, colourDistance, nearestPaletteName } from "./colour.util";
 
 export interface SuggestionPrinter {
@@ -38,6 +38,8 @@ export interface SuggestionUnit {
   filaments: HeartfeltFilament[];
   /** The website's colour count, used when the file's filaments are not known */
   colourCount?: number | null;
+  /** The print file is an unsliced project: it lists every filament slot, so the website's colour count wins */
+  unsliced?: boolean;
 }
 
 export interface PrinterSuggestion {
@@ -47,7 +49,10 @@ export interface PrinterSuggestion {
   /** Seconds until the printer is free (0 = free now), null when unknown/offline */
   freeInSeconds: number | null;
   matchedColours: number;
+  /** Colours whose spools were checked against the printer; 0 when the file's colours are not known */
   neededColours: number;
+  /** How many colours the print uses (the file's, or the website's count); 0 when unknown */
+  colours: number;
   missing: { color: string; type: string | null; paletteName: string | null }[];
   reasons: string[];
   score: number;
@@ -77,6 +82,8 @@ export interface NextPrintSuggestion {
   needsSlicing: boolean;
   matchedColours: number;
   neededColours: number;
+  /** How many colours the print uses (the file's, or the website's count); 0 when unknown */
+  colours: number;
   missing: { color: string; type: string | null; paletteName: string | null }[];
 }
 
@@ -136,6 +143,7 @@ export function assignNextPrints(
       needsSlicing: unit.needsSlicing,
       matchedColours: fit.matchedColours,
       neededColours: fit.neededColours,
+      colours: fit.colours,
       missing: fit.missing,
     };
   }
@@ -166,9 +174,17 @@ export function suggestPrinters(
   palette: { name: string; hex: string }[] = [],
 ): PrinterSuggestion[] {
   const needed = unit.filaments.filter((f) => f.color);
-  const distinct = needed.filter((f, i) => needed.findIndex((g) => g.color === f.color) === i);
-  // The file's colours, or the website's count until the file is read
-  const colours = distinct.length || unit.colourCount || 0;
+  const inFile = needed.filter((f, i) => needed.findIndex((g) => g.color === f.color) === i);
+  // The file's colours, or the website's count until the file is read. An unsliced project lists every slot of the
+  // project, so there the website's count wins
+  const colours = unitColourCount({
+    filaments: unit.filaments,
+    colourCount: unit.colourCount,
+    unsliced: unit.unsliced,
+  });
+  // Spools are only checked against a file's list that is what will print: a sliced file's, or a project's that
+  // agrees with the website's count. Otherwise a project's unused slots would show as false spool swaps.
+  const distinct = !unit.unsliced || !colours || inFile.length === colours ? inFile : [];
 
   return printers
     .map((p): PrinterSuggestion => {
@@ -214,9 +230,9 @@ export function suggestPrinters(
       if (!takesColours(range, colours)) {
         suitable = false;
         reasons.push(`Uses ${colours} colour${colours === 1 ? "" : "s"}, this printer takes ${colourRangeText(range)}`);
-      } else if (p.loaded.length && distinct.length > p.loaded.length) {
+      } else if (p.loaded.length && colours > p.loaded.length) {
         suitable = false;
-        reasons.push(`Uses ${distinct.length} colours, printer holds ${p.loaded.length}`);
+        reasons.push(`Uses ${colours} colours, printer holds ${p.loaded.length}`);
       }
 
       let freeIn: number | null = null;
@@ -249,6 +265,7 @@ export function suggestPrinters(
         freeInSeconds: freeIn,
         matchedColours: matched,
         neededColours: distinct.length,
+        colours,
         missing,
         reasons,
         score,

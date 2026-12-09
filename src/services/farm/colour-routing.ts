@@ -40,6 +40,21 @@ export function fileColourCount(filaments: { color: string | null }[] | null | u
   return new Set((filaments ?? []).map((f) => f.color?.toLowerCase()).filter(Boolean)).size;
 }
 
+/**
+ * How many colours a unit prints with. A sliced file lists only the filaments it uses, so it wins over the website.
+ * An unsliced project lists every filament slot of the project (used or not), so the website's colour count, which
+ * is what the customer chose, wins there; the file's count is only the fallback when the website sent none.
+ */
+export function unitColourCount(unit: {
+  filaments?: { color: string | null }[] | null;
+  colourCount?: number | null;
+  unsliced?: boolean;
+}): number {
+  const file = fileColourCount(unit.filaments);
+  const website = unit.colourCount || 0;
+  return (unit.unsliced ? website || file : file || website) || 0;
+}
+
 /** Models (as typed on the Farm page) of the printers whose colour range covers this count, without repeats */
 function modelsTaking(printers: RoutingPrinter[], colours: number): string[] {
   const seen = new Map<string, string>();
@@ -56,10 +71,16 @@ function modelsTaking(printers: RoutingPrinter[], colours: number): string[] {
  * take that many colours is a problem: it has to be sliced again.
  */
 export function routeUnit(
-  unit: { filaments?: { color: string | null }[] | null; colourCount?: number | null; slicedFor?: string | null },
+  unit: {
+    filaments?: { color: string | null }[] | null;
+    colourCount?: number | null;
+    slicedFor?: string | null;
+    /** The print file is an unsliced project: its filament list is not what will print */
+    unsliced?: boolean;
+  },
   printers: RoutingPrinter[],
 ): UnitRoute {
-  const colours = fileColourCount(unit.filaments) || unit.colourCount || null;
+  const colours = unitColourCount(unit) || null;
   if (!colours) return { colours: null, label: null, problem: null };
 
   const models = modelsTaking(printers, colours);

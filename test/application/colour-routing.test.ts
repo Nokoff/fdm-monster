@@ -69,6 +69,35 @@ describe("colour routing", () => {
     });
   });
 
+  it("trusts the website's colour count over an unsliced project's filament slots", () => {
+    // A project lists every slot (here 8, only some used); the customer chose 4
+    expect(routeUnit({ filaments: filaments(8), colourCount: 4, unsliced: true }, farm)).toMatchObject({
+      colours: 4,
+      label: "Snapmaker U1",
+    });
+    // No filaments read from the project at all: still 4, from the website
+    expect(routeUnit({ filaments: [], colourCount: 4, unsliced: true }, farm)).toMatchObject({ colours: 4 });
+    // Nothing from the website: the project's slots are the best guess
+    expect(routeUnit({ filaments: filaments(3), unsliced: true }, farm)).toMatchObject({ colours: 3 });
+    // A sliced file still wins over the website
+    expect(routeUnit({ filaments: filaments(3), colourCount: 4 }, farm)).toMatchObject({ colours: 3 });
+  });
+
+  it("reports the website's colour count for an unsliced project, without false spool swaps", () => {
+    const printers = farm.map((r, i) => printer(i + 1, r, 4));
+    const [u1] = suggestPrinters(
+      { printerModel: "Snapmaker U1", filaments: filaments(8), colourCount: 4, unsliced: true },
+      [printers[1]],
+    );
+    expect(u1).toMatchObject({ colours: 4, neededColours: 0, missing: [] });
+    expect(u1.suitable).toBe(true);
+
+    const [none] = suggestPrinters({ printerModel: "Snapmaker U1", filaments: [], colourCount: 4, unsliced: true }, [
+      printers[1],
+    ]);
+    expect(none.colours).toBe(4);
+  });
+
   it("flags a colour count no printer takes, and a file sliced for the wrong printer", () => {
     expect(routeUnit({ colourCount: 12 }, farm).problem).toBe(
       "No printer takes 12 colours: set colour ranges on the Farm page",

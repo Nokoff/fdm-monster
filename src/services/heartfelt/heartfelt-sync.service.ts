@@ -1086,6 +1086,7 @@ export class HeartfeltSyncService {
             {
               filaments: u.filaments,
               colourCount: u.colourCount,
+              unsliced: u.printFile?.kind === "project",
               slicedFor: u.printerModel ?? u.printFile?.printer_model ?? null,
             },
             routing,
