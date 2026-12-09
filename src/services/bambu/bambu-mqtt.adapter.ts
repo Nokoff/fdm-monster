@@ -524,7 +524,7 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
         const currentMessage = this.transformStateToCurrentMessage(this.lastState);
         const combinedPayload = {
           ...currentMessage,
-          print: payload.print, // Include raw print data for job tracking
+          print: this.lastState, // Merged print data for job tracking (reports only carry changed fields)
         };
         this.emitEvent("current", combinedPayload).catch((err) => {
           this.logger.error("Failed to emit current event:", err);

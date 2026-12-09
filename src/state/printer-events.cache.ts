@@ -283,7 +283,8 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
       const stage = print?.mc_print_stage;
       const state = print?.gcode_state;
 
-      if (state === "PRINTING" && filename) {
+      // Bambu reports gcode_state as RUNNING / FINISH / FAILED / IDLE (older code expected PRINTING / FINISHED)
+      if ((state === "RUNNING" || state === "PRINTING") && filename) {
         const printerName = await this.getPrinterName(printerId);
         const job = await this.printJobService.markStarted(printerId, filename, printerName);
 
@@ -324,7 +325,11 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
       if (typeof percent === "number" && filename) {
         await this.printJobService.markProgress(printerId, filename, percent);
       }
-      if (state === "FINISHED" && filename) {
+      // The state stays FINISH / FAILED on every report until the plate is cleared: act once, while a job is active
+      const hasActiveJob = ["FINISH", "FINISHED", "FAILED", "ERROR"].includes(state)
+        ? !!(await this.printJobService.getActivePrintJob(printerId))
+        : false;
+      if ((state === "FINISH" || state === "FINISHED") && filename && hasActiveJob) {
         const job = await this.printJobService.markFinished(printerId, filename);
         // Update printer thumbnail from completed job
         if (job) {
@@ -338,7 +343,7 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
           this.logger.log(`Print job ${activeJob.id} transitioned to IDLE - marking as cancelled`);
           await this.printJobService.handlePrintCancelled(printerId, "Print stopped");
         }
-      } else if (state === "ERROR" && filename) {
+      } else if ((state === "FAILED" || state === "ERROR") && filename && hasActiveJob) {
         await this.printJobService.markFailed(printerId, filename, "Error");
       }
     }
