@@ -109,6 +109,9 @@ describe("print file filaments", () => {
 });
 
 describe("printer suggestions", () => {
+  // These tests are about colours and timing; colour routing has its own tests below
+  const suggestUnrouted = (...[u, p, pal = []]: Parameters<typeof suggestPrinters>) => suggestPrinters(u, p, pal, []);
+  const assignUnrouted = (...[p, c, pal = []]: Parameters<typeof assignNextPrints>) => assignNextPrints(p, c, pal, []);
   const u1 = (id: number, colours: string[], extra: Partial<SuggestionPrinter> = {}): SuggestionPrinter => ({
     printerId: id,
     name: `U1 ${id}`,
@@ -130,7 +133,7 @@ describe("printer suggestions", () => {
   };
 
   it("prefers a matching model with the colours loaded, then the soonest free", () => {
-    const ranked = suggestPrinters(
+    const ranked = suggestUnrouted(
       unit,
       [
         u1(1, ["#FEE5A5", "#FFFFFF"]),
@@ -156,15 +159,15 @@ describe("printer suggestions", () => {
       singleColour: true,
     };
     const twoColour = { ...unit, printerModel: "Bambu Lab P1S" };
-    const [two] = suggestPrinters(twoColour, [p1s]);
+    const [two] = suggestUnrouted(twoColour, [p1s]);
     expect(two.suitable).toBe(false);
     expect(two.reasons).toContain("Uses 2 colours, this printer is kept for single-colour prints");
 
-    const [one] = suggestPrinters({ ...twoColour, filaments: [twoColour.filaments[1]] }, [p1s]);
+    const [one] = suggestUnrouted({ ...twoColour, filaments: [twoColour.filaments[1]] }, [p1s]);
     expect(one).toMatchObject({ suitable: true, missing: [] });
 
     // Without the setting the same eight trays take the two-colour unit
-    expect(suggestPrinters(twoColour, [{ ...p1s, singleColour: false }])[0].suitable).toBe(true);
+    expect(suggestUnrouted(twoColour, [{ ...p1s, singleColour: false }])[0].suitable).toBe(true);
   });
 
   const candidate = (ref: string, shipBy: string | null, colours: string[], printerModel = "Snapmaker U1") => ({
@@ -192,7 +195,7 @@ describe("printer suggestions", () => {
     // One printer at a time shows the order of preference: each pick is taken off the list
     const picks = [];
     let left = units;
-    for (let next = assignNextPrints([finished], left)[1]; next; next = assignNextPrints([finished], left)[1]) {
+    for (let next = assignUnrouted([finished], left)[1]; next; next = assignUnrouted([finished], left)[1]) {
       picks.push(next);
       left = left.filter((c) => c.ref !== next.ref);
     }
@@ -205,7 +208,7 @@ describe("printer suggestions", () => {
 
   it("gives every printer a different unit, by colour swaps and when it will be free", () => {
     const assigned = (printers: SuggestionPrinter[], units: ReturnType<typeof candidate>[]) =>
-      Object.fromEntries(Object.entries(assignNextPrints(printers, units)).map(([id, s]) => [id, s.ref]));
+      Object.fromEntries(Object.entries(assignUnrouted(printers, units)).map(([id, s]) => [id, s.ref]));
     const cream = candidate("ORD-0001-1", "2026-12-20", ["#FEE5A5"]);
     const brown = candidate("ORD-0002-1", "2026-12-10", ["#6F4C2F"]);
 
@@ -237,7 +240,7 @@ describe("printer suggestions", () => {
 
   it("prints an order's units together before starting another order", () => {
     const refs = (printers: Parameters<typeof assignNextPrints>[0], units: Parameters<typeof assignNextPrints>[1]) =>
-      Object.fromEntries(Object.entries(assignNextPrints(printers, units)).map(([id, s]) => [id, s.ref]));
+      Object.fromEntries(Object.entries(assignUnrouted(printers, units)).map(([id, s]) => [id, s.ref]));
     const urgent = candidate("ORD-0001-1", "2026-12-01", ["#FEE5A5"]); // no swaps, ships first
     const second = candidate("ORD-0002-2", "2026-12-20", ["#6F4C2F"]); // needs a swap
     const idle = u1(1, ["#FEE5A5"]);

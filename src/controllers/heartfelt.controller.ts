@@ -152,7 +152,7 @@ export class HeartfeltController {
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
     res.send(
       suggestPrinters(
-        { printerModel: unit.printerModel, filaments: unit.filaments ?? [] },
+        { printerModel: unit.printerModel, filaments: unit.filaments ?? [], colourCount: unit.colourCount },
         live.map((p) => ({
           printerId: p.printerId,
           name: p.name,
@@ -218,6 +218,7 @@ export class HeartfeltController {
             needsSlicing: u.printFile?.kind === "project",
             printerModel: u.printerModel,
             filaments: u.filaments,
+            colourCount: u.colourCount,
             orderStarted: started.has(o.number),
           })),
       );

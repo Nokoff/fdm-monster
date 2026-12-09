@@ -1,3 +1,4 @@
+import { routeUnit, type UnitRoute } from "@/services/farm/colour-routing";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -150,6 +151,8 @@ export interface HeartfeltUnitDto {
   earlyPrint: HeartfeltEarlyPrint | null;
   /** Problems staff should look at: print fixes, early prints, old file versions, ignored status events */
   warnings: UnitWarning[];
+  /** Which printer model its colour count sends it to (services/farm/colour-routing.ts) */
+  route: UnitRoute;
 }
 
 export interface HeartfeltOrderDto {
@@ -1015,6 +1018,11 @@ export class HeartfeltSyncService {
           printStartStage: u.printStartStage,
           earlyPrint: u.earlyPrint,
           warnings: this.unitWarnings(u, { website: website.get(u.ref) ?? null, lastPollAt }),
+          route: routeUnit({
+            filaments: u.filaments,
+            colourCount: u.colourCount,
+            slicedFor: u.printerModel ?? u.printFile?.printer_model ?? null,
+          }),
         };
       });
     const counted = units.filter((u) => !u.removed);

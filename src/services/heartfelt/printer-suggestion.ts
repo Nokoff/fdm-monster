@@ -1,5 +1,6 @@
 import type { HeartfeltFilament } from "@/entities/heartfelt.entity";
 import { printerModelMatches } from "@/services/farm/printer-model.util";
+import { COLOUR_ROUTES, printerTakesRoute, routeUnit, type ColourRoute } from "@/services/farm/colour-routing";
 import { COLOUR_MATCH_DISTANCE, colourDistance, nearestPaletteName } from "./colour.util";
 
 export interface SuggestionPrinter {
@@ -20,6 +21,8 @@ export interface SuggestionPrinter {
 export interface SuggestionUnit {
   printerModel: string | null;
   filaments: HeartfeltFilament[];
+  /** The website's colour count, used when the file's filaments are not known */
+  colourCount?: number | null;
 }
 
 export interface PrinterSuggestion {
@@ -77,11 +80,12 @@ export function assignNextPrints(
   printers: (SuggestionPrinter & { currentOrder?: string | null })[],
   candidates: NextPrintCandidate[],
   palette: { name: string; hex: string }[] = [],
+  routes: readonly ColourRoute[] = COLOUR_ROUTES,
 ): Record<number, NextPrintSuggestion> {
   const takers = printers.filter((p) => p.online && TAKES_NEXT_PRINT.includes(p.state));
   const currentOrder = new Map(takers.map((p) => [p.printerId, p.currentOrder]));
   const pairs = candidates.flatMap((unit) =>
-    suggestPrinters(unit, takers, palette)
+    suggestPrinters(unit, takers, palette, routes)
       .filter((fit) => fit.suitable)
       .map((fit) => ({ unit, fit, sameOrder: currentOrder.get(fit.printerId) === unit.orderNumber })),
   );
@@ -131,16 +135,23 @@ function minutes(s: number) {
 }
 
 /**
- * Farm fork: ranks printers for one website unit. A printer must match the model the file was sliced for;
- * among those, fewer spool swaps win, then the soonest free.
+ * Farm fork: ranks printers for one website unit. A printer must match the model the file was sliced for and
+ * the model its colour count is routed to (see COLOUR_ROUTES); among those, fewer spool swaps win, then the
+ * soonest free.
  */
 export function suggestPrinters(
   unit: SuggestionUnit,
   printers: SuggestionPrinter[],
   palette: { name: string; hex: string }[] = [],
+  routes: readonly ColourRoute[] = COLOUR_ROUTES,
 ): PrinterSuggestion[] {
   const needed = unit.filaments.filter((f) => f.color);
   const distinct = needed.filter((f, i) => needed.findIndex((g) => g.color === f.color) === i);
+  // Colour routing (services/farm/colour-routing.ts): 1 colour, 2-4 and 5+ each go to their own printer model
+  const route = routeUnit(
+    { filaments: unit.filaments, colourCount: unit.colourCount, slicedFor: unit.printerModel },
+    routes,
+  );
 
   return printers
     .map((p): PrinterSuggestion => {
@@ -157,6 +168,15 @@ export function suggestPrinters(
           reasons.push(`Sliced for ${unit.printerModel}, this is ${p.printerModel}`);
         } else {
           reasons.push(`Sliced for ${unit.printerModel}`);
+        }
+      }
+
+      if (route.printerModel) {
+        if (!printerTakesRoute(route, p.printerModel)) {
+          suitable = false;
+          reasons.push(`${route.colours} colour${route.colours === 1 ? "" : "s"}: goes to the ${route.label}`);
+        } else {
+          reasons.push(`${route.colours} colour${route.colours === 1 ? "" : "s"}: ${route.label}`);
         }
       }
 
