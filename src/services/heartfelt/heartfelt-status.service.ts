@@ -33,6 +33,8 @@ export interface ProgressSample {
   orderId: string;
   /** Percent printed (0-100), null when the printer does not say */
   progress: number | null;
+  /** Seconds the printer expects the print still needs, null when it does not say */
+  remainingSeconds?: number | null;
   printerState: ProgressPrinterState;
   stateMessage: string | null;
   fileVersion: number | null;
@@ -44,10 +46,14 @@ export interface ProgressSample {
 
 export interface ProgressEntry {
   current: ProgressSample;
+  /** Newest expected finish (epoch ms) a printing sample gave; kept through a pause or error */
+  lastEta?: number | null;
   lastSent: {
     progress: number | null;
     printerState: ProgressPrinterState;
     stateMessage: string | null;
+    /** Expected finish (epoch ms) last sent, null when none was */
+    eta: number | null;
     sampledAt: number;
     sentAt: number;
   } | null;
@@ -59,6 +65,8 @@ export const PROGRESS_STEP = 5;
 export const PROGRESS_HEARTBEAT_MS = 5 * 60_000;
 /** ...but no more often than this, except for a change of printer state, which goes straight away */
 export const PROGRESS_MIN_INTERVAL_MS = 60_000;
+/** An expected finish that moved this much since the last one sent is due too (within the minimum interval) */
+export const ETA_STEP_MS = 10 * 60_000;
 /** Forget a print the printers have not reported for this long (printer offline, file removed) */
 const PROGRESS_FORGET_MS = 60 * 60_000;
 const STATE_MESSAGE_MAX = 200;
@@ -188,9 +196,12 @@ export class HeartfeltStatusService {
    */
   reportProgress(sample: ProgressSample) {
     if (!this.isEnabled()) return;
+    const eta = etaMs(sample);
     const entry = this.progress.get(sample.unitRef);
-    if (entry) entry.current = sample;
-    else this.progress.set(sample.unitRef, { current: sample, lastSent: null });
+    if (entry) {
+      entry.current = sample;
+      if (eta !== null) entry.lastEta = eta;
+    } else this.progress.set(sample.unitRef, { current: sample, lastSent: null, lastEta: eta });
   }
 
   /** Sends due events, one batch request at a time, until none are due or a request fails. */
@@ -314,7 +325,7 @@ export class HeartfeltStatusService {
 
     for (let i = 0; i < due.length; i += STATUS_BATCH_LIMIT) {
       const batch = due.slice(i, i + STATUS_BATCH_LIMIT);
-      const bodies = batch.map((e) => progressBody(e.current));
+      const bodies = batch.map((e) => progressBody(e));
       let replies: HeartfeltStatusResult[];
       try {
         replies = await this.heartfeltClient.sendStatus(bodies);
@@ -395,7 +406,7 @@ export class HeartfeltStatusService {
   }
 }
 
-/** Due on the first sample of a print, a change of printer state, a 5-point move or the 5-minute heartbeat */
+/** Due on the first sample of a print, a change of printer state, a 5-point move, a 10-minute ETA move or the 5-minute heartbeat */
 export function progressDue(entry: ProgressEntry, now: number): boolean {
   const { current: c, lastSent: s } = entry;
   if (!s) return true;
@@ -404,6 +415,8 @@ export function progressDue(entry: ProgressEntry, now: number): boolean {
   if (now - s.sentAt < PROGRESS_MIN_INTERVAL_MS) return false;
   const p = roundProgress(c.progress);
   if (p !== null && (s.progress === null || Math.abs(p - s.progress) >= PROGRESS_STEP)) return true;
+  const eta = etaMs(c);
+  if (eta !== null && (s.eta === null || Math.abs(eta - s.eta) >= ETA_STEP_MS)) return true;
   return now - s.sentAt >= PROGRESS_HEARTBEAT_MS;
 }
 
@@ -413,6 +426,7 @@ function markSent(entry: ProgressEntry, now: number) {
     progress: roundProgress(c.progress) ?? entry.lastSent?.progress ?? null,
     printerState: c.printerState,
     stateMessage: stateMessage(c),
+    eta: entry.lastEta ?? null,
     sampledAt: c.at.getTime(),
     sentAt: now,
   };
@@ -424,16 +438,29 @@ function roundProgress(progress: number | null): number | null {
     : null;
 }
 
+/** Expected finish (epoch ms) from this sample: only while printing, since a paused printer's time left stands still */
+function etaMs(c: ProgressSample): number | null {
+  const left = c.remainingSeconds;
+  if (c.printerState !== "printing" || typeof left !== "number" || !Number.isFinite(left) || left < 0) return null;
+  // Whole minutes are plenty, and keep the value steady between reads
+  return Math.round((c.at.getTime() + left * 1000) / 60_000) * 60_000;
+}
+
 /** The message only belongs with a pause or an error; printing clears it on the website */
 function stateMessage(c: ProgressSample): string | null {
   const text = c.printerState === "printing" ? "" : (c.stateMessage ?? "").trim();
   return text ? text.slice(0, STATE_MESSAGE_MAX) : null;
 }
 
-/** A progress event: fresh event_id each time; without progress the website keeps the last percent */
-function progressBody(c: ProgressSample): HeartfeltStatusEventBody {
+/**
+ * A progress event: fresh event_id each time; without progress the website keeps the last percent. The ETA is the
+ * newest known one, so a paused or errored print keeps showing the finish it last expected.
+ */
+function progressBody(entry: ProgressEntry): HeartfeltStatusEventBody {
+  const c = entry.current;
   const progress = roundProgress(c.progress);
   const message = stateMessage(c);
+  const eta = entry.lastEta ?? null;
   return {
     event_id: randomUUID(),
     unit_ref: c.unitRef,
@@ -442,6 +469,7 @@ function progressBody(c: ProgressSample): HeartfeltStatusEventBody {
     ...(progress !== null ? { progress } : {}),
     printer_state: c.printerState,
     ...(message ? { state_message: message } : {}),
+    ...(eta !== null ? { eta: isoWithOffset(new Date(eta)) } : {}),
     file_version: c.fileVersion,
     printer: c.printer,
     file_name: c.fileName,

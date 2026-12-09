@@ -32,6 +32,8 @@ export interface HeartfeltStatusEventBody {
   printer_state?: "printing" | "paused" | "error";
   /** Why it is paused or in error, up to 200 characters */
   state_message?: string;
+  /** When the printer expects to finish, ISO 8601 with offset; only on progress while printing */
+  eta?: string;
   file_version: number | null;
   printer: string | null;
   file_name: string | null;

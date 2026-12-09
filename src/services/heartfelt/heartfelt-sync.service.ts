@@ -238,6 +238,8 @@ export interface LivePrintSample {
   elapsedSeconds?: number | null;
   /** Percent printed (0-100) */
   progress?: number | null;
+  /** Seconds the printer expects the print still needs */
+  remainingSeconds?: number | null;
   /** printing, paused or error while a print runs; without it (and without progress) no progress is sent */
   printerState?: "printing" | "paused" | "error" | null;
   stateMessage?: string | null;
@@ -911,6 +913,7 @@ export class HeartfeltSyncService {
             unitRef: u.ref,
             orderId: u.orderId,
             progress: typeof p.progress === "number" ? p.progress : null,
+            remainingSeconds: typeof p.remainingSeconds === "number" ? p.remainingSeconds : null,
             printerState: p.printerState ?? (p.state === "paused" ? "paused" : "printing"),
             stateMessage: p.stateMessage ?? null,
             fileVersion: match.matchedBy === "ref" ? this.fileVersionFor(u, p.fileName) : null,

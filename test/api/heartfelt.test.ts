@@ -727,6 +727,7 @@ describe("Heartfelt website orders", () => {
       progress: number,
       printerState: "printing" | "paused" | "error" = "printing",
       stateMessage: string | null = null,
+      remainingSeconds: number | null = 3600,
     ) => {
       await new Promise((r) => setTimeout(r, 2)); // a newer read than the last
       await sync.trackPrints([
@@ -736,6 +737,7 @@ describe("Heartfelt website orders", () => {
           state: printerState === "printing" ? "printing" : "paused",
           fileName,
           progress,
+          remainingSeconds,
           printerState,
           stateMessage,
         },
@@ -760,6 +762,9 @@ describe("Heartfelt website orders", () => {
         file_name: fileName,
       });
       expect(first).not.toHaveProperty("state_message");
+      // The expected finish: when it was read plus the time left, to the minute, with offset
+      expect(first.eta).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00[+-]\d{2}:\d{2}$/);
+      expect(Math.abs(Date.parse(first.eta) - Date.parse(first.at) - 3600_000)).toBeLessThanOrEqual(60_000);
       expect(first.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
       expect(Date.parse(first.at)).toBeGreaterThanOrEqual(Date.parse(sent()[0].at));
 
@@ -771,9 +776,18 @@ describe("Heartfelt website orders", () => {
       expect(await tick(16)).toMatchObject({ progressSent: 1 });
       expect(sent().at(-1)).toMatchObject({ progress: 16, printer_state: "printing" });
 
+      // The expected finish moving 10 minutes is due on its own, after the minimum interval
+      clock += 61_000;
+      expect(await tick(16, "printing", null, 3600 + 300)).toMatchObject({ progressSent: 0 });
+      expect(await tick(16, "printing", null, 3600 + 900)).toMatchObject({ progressSent: 1 });
+
       // A change of state goes straight away, with the printer's message
       expect(await tick(16, "paused", "Filament runout")).toMatchObject({ progressSent: 1 });
       expect(sent().at(-1)).toMatchObject({ progress: 16, printer_state: "paused", state_message: "Filament runout" });
+      // A paused printer keeps the last expected finish it gave while printing
+      const lastEta = sent().at(-2).eta;
+      expect(lastEta).toBeTruthy();
+      expect(sent().at(-1).eta).toBe(lastEta);
       expect(await tick(16, "paused", "Filament runout")).toMatchObject({ progressSent: 0 });
       // Unchanged for 5 minutes: sent again
       clock += 5 * 60_000;
