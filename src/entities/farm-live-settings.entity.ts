@@ -9,4 +9,8 @@ export class FarmLiveSettings {
   /** Restart Klipper and resume the saved print after a power cut (Moonraker printers such as the U1) */
   @Column({ default: false })
   powerLossAutoResume: boolean;
+
+  /** Resume prints paused by a filament tangle alert on the toolheads chosen per printer (false positives) */
+  @Column({ default: false })
+  tangleAutoResume: boolean;
 }

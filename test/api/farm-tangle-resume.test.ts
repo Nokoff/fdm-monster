@@ -1,0 +1,183 @@
+import { setupTestApp } from "../test-server";
+import { AppConstants } from "@/server.constants";
+import { lastPause, TangleResumer } from "@/services/farm/tangle-resume";
+import type { MoonrakerTarget } from "@/services/farm/power-loss-resume";
+import type TestAgent from "supertest/lib/agent";
+import type { Test } from "supertest";
+
+const target: MoonrakerTarget = { printerId: 3, name: "U1", printerURL: "http://u1.test:7125" };
+const PAUSE_AT = 1_800_000_000; // console times are Unix seconds
+
+// Console lines as a Snapmaker U1 logs a tangle alert on extruder[2] and the pause it causes
+function tangleConsole(extruder = 2, gap = 0.2) {
+  return [
+    { message: "// Activating extruder extruder2", time: PAUSE_AT - 30, type: "response" },
+    {
+      message: `// [filament_entangle_detect] extruder[${extruder}] filament has tangled!`,
+      time: PAUSE_AT - gap,
+      type: "response",
+    },
+    { message: "// Pausing...", time: PAUSE_AT, type: "response" },
+  ];
+}
+
+function fakeMoonraker(store: { message: string; time: number }[]) {
+  const printer = { state: "paused", store };
+  const posts: string[] = [];
+  const http = (async (url: string, init?: RequestInit) => {
+    const path = url.replace(target.printerURL, "");
+    if (init?.method === "POST") {
+      posts.push(path);
+      return new Response(JSON.stringify({ result: "ok" }));
+    }
+    if (path.startsWith("/printer/objects/query")) {
+      return new Response(
+        JSON.stringify({
+          result: { status: { print_stats: { state: printer.state }, virtual_sdcard: { progress: 0.42 } } },
+        }),
+      );
+    }
+    if (path.startsWith("/server/gcode_store")) {
+      return new Response(JSON.stringify({ result: { gcode_store: printer.store } }));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  return { printer, posts, http };
+}
+
+describe("lastPause", () => {
+  it("links a pause to the tangle alert just before it", () => {
+    expect(lastPause(tangleConsole())).toMatchObject({
+      time: PAUSE_AT,
+      resumedAfter: false,
+      extruder: 2,
+      cause: "[filament_entangle_detect] extruder[2] filament has tangled!",
+    });
+  });
+
+  it("ignores an alert long before the pause, and notices a resume after it", () => {
+    expect(lastPause(tangleConsole(2, 60))?.extruder).toBeNull();
+    const resumed = [...tangleConsole(), { message: "// Resuming...", time: PAUSE_AT + 40 }];
+    expect(lastPause(resumed)?.resumedAfter).toBe(true);
+    expect(lastPause([{ message: "ok", time: 1 }])).toBeNull();
+  });
+});
+
+describe("TangleResumer", () => {
+  let clock: number;
+  const now = () => clock;
+
+  beforeEach(() => {
+    clock = PAUSE_AT * 1000 + 5_000;
+  });
+
+  it("resumes a tangle pause on a chosen toolhead after the grace period, once", async () => {
+    const { posts, http } = fakeMoonraker(tangleConsole());
+    const resumer = new TangleResumer({ graceMs: 15_000 }, now, http);
+    expect(await resumer.check(target, [2])).toBeNull(); // 5 s after the pause: wait
+    clock += 11_000;
+    const event = await resumer.check(target, [2]);
+    expect(event?.action).toBe("resume");
+    expect(event?.message).toContain("extruder[2]");
+    expect(event?.message).toContain("42.0%");
+    expect(posts).toEqual(["/printer/print/resume"]);
+    clock += 30_000;
+    expect(await resumer.check(target, [2])).toBeNull(); // same pause: not again
+    expect(posts).toHaveLength(1);
+  });
+
+  it("leaves a tangle on a toolhead that was not chosen, and other pauses, alone", async () => {
+    const other = fakeMoonraker(tangleConsole(1));
+    clock += 60_000;
+    expect(await new TangleResumer({}, now, other.http).check(target, [2])).toBeNull();
+    const manual = fakeMoonraker([{ message: "// Pausing...", time: PAUSE_AT }]);
+    expect(await new TangleResumer({}, now, manual.http).check(target, [0, 1, 2, 3])).toBeNull();
+    const none = fakeMoonraker(tangleConsole());
+    expect(await new TangleResumer({}, now, none.http).check(target, [])).toBeNull();
+    expect([...other.posts, ...manual.posts, ...none.posts]).toEqual([]);
+  });
+
+  it("does nothing while printing", async () => {
+    const { printer, posts, http } = fakeMoonraker(tangleConsole());
+    printer.state = "printing";
+    clock += 60_000;
+    expect(await new TangleResumer({}, now, http).check(target, [2])).toBeNull();
+    expect(posts).toEqual([]);
+  });
+
+  it("gives up after too many resumes in an hour and leaves that pause for a person", async () => {
+    const { printer, posts, http } = fakeMoonraker(tangleConsole());
+    const resumer = new TangleResumer({ graceMs: 0, maxPerHour: 2 }, now, http);
+    for (let i = 0; i < 2; i++) {
+      const t = PAUSE_AT + i * 600;
+      printer.store = [
+        { message: "// [filament_entangle_detect] extruder[2] filament has tangled!", time: t - 0.2 },
+        { message: "// Pausing...", time: t },
+      ];
+      clock = t * 1000 + 1000;
+      expect((await resumer.check(target, [2]))?.action).toBe("resume");
+    }
+    const t = PAUSE_AT + 1200;
+    printer.store = [
+      { message: "// [filament_entangle_detect] extruder[2] filament has tangled!", time: t - 0.2 },
+      { message: "// Pausing...", time: t },
+    ];
+    clock = t * 1000 + 1000;
+    expect((await resumer.check(target, [2]))?.action).toBe("gave-up");
+    clock += 3 * 3600_000; // the hour has long passed: still not this pause
+    expect(await resumer.check(target, [2])).toBeNull();
+    expect(posts).toHaveLength(2);
+  });
+});
+
+describe("Live tangle auto-resume switch", () => {
+  let request: TestAgent<Test>;
+  const route = `${AppConstants.apiRoute}/farm/live/tangle-resume`;
+
+  beforeAll(async () => {
+    ({ request } = await setupTestApp(true));
+  });
+
+  it("is off by default, switches on and off, and stores toolheads per Moonraker printer", async () => {
+    expect((await request.get(route).expect(200)).body).toMatchObject({ enabled: false, events: [] });
+    expect((await request.put(route).send({ enabled: true }).expect(200)).body.enabled).toBe(true);
+
+    const created = await request.post(`${AppConstants.apiRoute}/printer`).query("forceSave=true").send({
+      printerURL: "http://u1-tangle.test:7125",
+      printerType: 1,
+      name: "Tangle U1",
+      apiKey: "",
+    });
+    const id = created.body.id;
+    const after = (
+      await request
+        .put(`${route}/printers/${id}`)
+        .send({ extruders: [2, 2] })
+        .expect(200)
+    ).body;
+    expect(after.printers.find((p: { printerId: number }) => p.printerId === id)).toEqual({
+      printerId: id,
+      name: "Tangle U1",
+      extruders: [2],
+    });
+    const cleared = (await request.put(`${route}/printers/${id}`).send({ extruders: [] }).expect(200)).body;
+    expect(cleared.printers.find((p: { printerId: number }) => p.printerId === id).extruders).toEqual([]);
+
+    // The power-loss switch is a separate setting
+    expect((await request.get(`${AppConstants.apiRoute}/farm/live/power-loss-resume`).expect(200)).body.enabled).toBe(
+      false,
+    );
+    expect((await request.put(route).send({ enabled: false }).expect(200)).body.enabled).toBe(false);
+  });
+
+  it("rejects bad toolheads and unknown printers", async () => {
+    await request
+      .put(`${route}/printers/99999`)
+      .send({ extruders: [2] })
+      .expect(404);
+    await request
+      .put(`${route}/printers/1`)
+      .send({ extruders: [-1] })
+      .expect(400);
+  });
+});

@@ -10,6 +10,7 @@ import { FarmCostingService } from "@/services/farm/farm-costing.service";
 import { calculateCost } from "@/services/farm/cost-calculator";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
+import { TangleResumeService } from "@/services/farm/tangle-resume.service";
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
@@ -20,6 +21,7 @@ const settingsSchema = z.object({
   printerModel: z.string().trim().max(120).nullable().optional(),
 });
 const powerLossSchema = z.object({ enabled: z.boolean() });
+const tangleExtrudersSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).max(16) });
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });
 const reorderSchema = z.object({ jobIds: z.array(z.number().int().positive()) });
 const money = z.number().min(0).max(1_000_000);
@@ -59,6 +61,7 @@ export class FarmController {
     private readonly farmCostingService: FarmCostingService,
     private readonly liveStatusService: LiveStatusService,
     private readonly powerLossResumeService: PowerLossResumeService,
+    private readonly tangleResumeService: TangleResumeService,
   ) {}
 
   // ---- live dashboard ---------------------------------------------------------------------------
@@ -90,6 +93,28 @@ export class FarmController {
   async setPowerLossResume(req: Request, res: Response) {
     const { enabled } = await validateInput(req.body, powerLossSchema);
     res.send(await this.powerLossResumeService.setEnabled(enabled));
+  }
+
+  /** Live page switch: resume prints paused by false filament tangle alerts on chosen toolheads */
+  @GET()
+  @route("/live/tangle-resume")
+  async getTangleResume(_req: Request, res: Response) {
+    res.send(await this.tangleResumeService.getStatus());
+  }
+
+  @PUT()
+  @route("/live/tangle-resume")
+  async setTangleResume(req: Request, res: Response) {
+    const { enabled } = await validateInput(req.body, powerLossSchema);
+    res.send(await this.tangleResumeService.setEnabled(enabled));
+  }
+
+  @PUT()
+  @route("/live/tangle-resume/printers/:id")
+  async setTanglePrinter(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const { extruders } = await validateInput(req.body, tangleExtrudersSchema);
+    res.send(await this.tangleResumeService.setPrinterExtruders(id, extruders));
   }
 
   // ---- costing ----------------------------------------------------------------------------------

@@ -49,6 +49,8 @@ import { FarmOrderService } from "./services/farm/farm-order.service";
 import { LiveStatusService } from "./services/farm/live-status.service";
 import { PowerLossResumeService } from "./services/farm/power-loss-resume.service";
 import { PowerLossResumeTask } from "./tasks/power-loss-resume.task";
+import { TangleResumeService } from "./services/farm/tangle-resume.service";
+import { TangleResumeTask } from "./tasks/tangle-resume.task";
 import { HeartfeltClient } from "./services/heartfelt/heartfelt.client";
 import { HeartfeltSyncService } from "./services/heartfelt/heartfelt-sync.service";
 import { HeartfeltStatusService } from "./services/heartfelt/heartfelt-status.service";
@@ -120,6 +122,8 @@ export function configureContainer() {
     [di.liveStatusService]: asClass(LiveStatusService).singleton(),
     [di.powerLossResumeService]: asClass(PowerLossResumeService).singleton(),
     [di.powerLossResumeTask]: asClass(PowerLossResumeTask).singleton(),
+    [di.tangleResumeService]: asClass(TangleResumeService).singleton(),
+    [di.tangleResumeTask]: asClass(TangleResumeTask).singleton(),
     [di.heartfeltClient]: asClass(HeartfeltClient).singleton(),
     [di.heartfeltStatusService]: asClass(HeartfeltStatusService).singleton(),
     [di.heartfeltSyncService]: asClass(HeartfeltSyncService).singleton(),

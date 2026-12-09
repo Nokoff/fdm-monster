@@ -35,6 +35,10 @@ export class PrinterFarmState {
   @Column({ type: "varchar", nullable: true })
   printerModel: string | null;
 
+  /** Toolhead indexes (extruder[N]) whose tangle alerts are auto-resumed, comma separated, e.g. "2" */
+  @Column({ type: "varchar", nullable: true })
+  tangleResumeExtruders: string | null;
+
   @Column({ type: "datetime", nullable: true })
   bedStateChangedAt: Date | null;
 

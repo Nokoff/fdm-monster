@@ -38,15 +38,19 @@ export class PowerLossResumeService {
     return this.settingsRepository.save(this.settingsRepository.create({ id: 1 }));
   }
 
+  async updateSettings(input: Partial<Omit<FarmLiveSettings, "id">>): Promise<FarmLiveSettings> {
+    const settings = await this.getSettings();
+    Object.assign(settings, input, { id: 1 });
+    return this.settingsRepository.save(settings);
+  }
+
   async getStatus(): Promise<PowerLossResumeStatus> {
     const settings = await this.getSettings();
     return { enabled: settings.powerLossAutoResume, events: [...this.events] };
   }
 
   async setEnabled(enabled: boolean): Promise<PowerLossResumeStatus> {
-    const settings = await this.getSettings();
-    settings.powerLossAutoResume = enabled;
-    await this.settingsRepository.save(settings);
+    await this.updateSettings({ powerLossAutoResume: enabled });
     this.logger.log(`Auto-resume after power loss switched ${enabled ? "on" : "off"}`);
     return this.getStatus();
   }
