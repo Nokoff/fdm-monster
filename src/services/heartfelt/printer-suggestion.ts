@@ -17,7 +17,21 @@ export interface SuggestionPrinter {
   minColours?: number | null;
   maxColours?: number | null;
   loaded: { label: string; color: string | null; type: string | null; loaded: boolean }[];
+  /** Units already sent to this printer from the slicer and waiting to start; they print first */
+  sentWaiting?: SentBacklog | null;
 }
+
+/** Units sent to a printer from the slicer that have not started yet */
+export interface SentBacklog {
+  count: number;
+  /** Sum of the slicer's print time estimates of those with one */
+  seconds: number;
+  /** How many have no print time estimate */
+  unknown: number;
+}
+
+/** A sent unit with no print time estimate counts as this long */
+export const UNKNOWN_PRINT_SECONDS = 3 * 3600;
 
 export interface SuggestionUnit {
   printerModel: string | null;
@@ -127,6 +141,13 @@ export function assignNextPrints(
   }
 }
 
+function sentText(b: SentBacklog) {
+  const head = `${b.count} already sent here`;
+  if (b.unknown === b.count) return `${head} (no time estimate)`;
+  const time = `about ${minutes(b.seconds)}`;
+  return b.unknown ? `${head} (${time}, ${b.unknown} with no time estimate)` : `${head} (${time})`;
+}
+
 function minutes(s: number) {
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
   const h = Math.floor(s / 3600);
@@ -199,18 +220,27 @@ export function suggestPrinters(
       }
 
       let freeIn: number | null = null;
+      const backlog = p.sentWaiting?.count ? p.sentWaiting : null;
+      const backlogSeconds = backlog ? backlog.seconds + backlog.unknown * UNKNOWN_PRINT_SECONDS : 0;
       if (!p.online) {
         reasons.push("Offline");
       } else if (BUSY.includes(p.state)) {
         freeIn = p.remainingSeconds ?? null;
+        if (freeIn !== null && backlog) freeIn += backlogSeconds;
         reasons.push(freeIn !== null ? `Free in ${minutes(freeIn)}` : "Busy, finish time unknown");
+      } else if (backlog) {
+        freeIn = backlogSeconds;
+        reasons.push(`Free in ${minutes(freeIn)}`);
       } else {
         freeIn = 0;
         reasons.push(p.bedClear ? "Free now" : "Free now, bed not marked clear");
       }
+      // Sent units print first, so they push this one back
+      if (backlog) reasons.push(sentText(backlog));
 
       // Lower is better: unsuitable last, then swaps (each worth 30 min), then wait, offline at the end
-      const wait = freeIn === null ? 48 * 3600 : freeIn;
+      // Unknown (offline, or busy with no finish time) counts as 48 h, plus anything already sent here
+      const wait = freeIn === null ? 48 * 3600 + backlogSeconds : freeIn;
       const score = (suitable ? 0 : 1e9) + missing.length * 1800 + wait + (p.online && !p.bedClear ? 300 : 0);
       return {
         printerId: p.printerId,

@@ -19,6 +19,7 @@ const refParam = z.object({ ref: z.string().regex(/^ORD-\d+-\d+$/, "Expected a u
 const listQuery = z.object({ open: z.enum(["true", "false"]).optional() });
 const eventsQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() });
 const printStatusSchema = z.object({ printStatus: z.enum(["printed", "failed"]).nullable() });
+const sentToSchema = z.object({ printerId: z.number().int().positive().nullable() });
 
 /** Farm fork: Heartfelt Creations website orders (Phase 1 pull API). */
 @route(AppConstants.apiRoute + "/integrations/heartfelt")
@@ -106,6 +107,19 @@ export class HeartfeltController {
     res.send(await this.unitDto(ref));
   }
 
+  /**
+   * The printer the operator sent this unit to from the slicer (Live: a Ready to Print card dropped on a printer).
+   * Only recorded here; the farm sends nothing. `{ printerId: null }` clears it.
+   */
+  @POST()
+  @route("/units/:ref/sent-to")
+  async sentTo(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const { printerId } = await validateInput(req.body, sentToSchema);
+    await this.heartfeltSyncService.setSentTo(ref, printerId);
+    res.send(await this.unitDto(ref));
+  }
+
   /** Sends the unit's downloaded 3MF so the operator can open it in the slicer or copy it to a printer */
   @GET()
   @route("/units/:ref/file")
@@ -144,10 +158,12 @@ export class HeartfeltController {
   async suggestions(req: Request, res: Response) {
     const { ref } = await validateInput(req.params, refParam);
     const unit = await this.heartfeltSyncService.getUnit(ref);
-    const [live, farm, palette] = await Promise.all([
+    const [live, farm, palette, sent] = await Promise.all([
       this.liveStatusService.listLive(),
       this.farmDispatchService.listStatus(),
       this.heartfeltSyncService.palette(),
+      // Units already sent to a printer from the slicer print before this one
+      this.heartfeltSyncService.sentBacklog(ref),
     ]);
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
     res.send(
@@ -165,6 +181,7 @@ export class HeartfeltController {
           minColours: farmById.get(p.printerId)?.minColours ?? null,
           maxColours: farmById.get(p.printerId)?.maxColours ?? null,
           loaded: p.filaments,
+          sentWaiting: sent.get(p.printerId) ?? null,
         })),
         palette,
       ),
@@ -188,6 +205,11 @@ export class HeartfeltController {
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
     // Units already on a printer (including one that just finished and is not marked printed yet)
     const onPrinter = new Set(live.flatMap((p) => p.order?.units.map((u) => u.ref) ?? []));
+    // Units the operator sent to a printer from the slicer go to that printer, and that printer needs no suggestion
+    const sentTo = new Set<number>();
+    for (const o of orders) {
+      for (const u of o.units) if (u.sentToPrinterId && !u.removed) sentTo.add(u.sentToPrinterId);
+    }
     // Orders with a unit printed, queued or on a printer: their other units come first
     const started = new Set(live.flatMap((p) => (p.order ? [p.order.orderNumber] : [])));
     for (const o of orders) {
@@ -207,7 +229,8 @@ export class HeartfeltController {
               u.fileState === "ready" &&
               (u.printStatus === null || u.printStatus === "failed") &&
               !["QUEUED", "PRINTING", "PAUSED"].includes(u.jobStatus ?? "") &&
-              !onPrinter.has(u.ref),
+              !onPrinter.has(u.ref) &&
+              !u.sentToPrinterId,
           )
           .map((u) => ({
             ref: u.ref,
@@ -224,7 +247,9 @@ export class HeartfeltController {
           })),
       );
     const assigned = assignNextPrints(
-      live.map((p) => ({
+      live
+        .filter((p) => !sentTo.has(p.printerId))
+        .map((p) => ({
         printerId: p.printerId,
         name: p.name,
         enabled: p.enabled,

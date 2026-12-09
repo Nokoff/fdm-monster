@@ -173,6 +173,16 @@ export class HeartfeltUnit {
   @Column({ type: "json", nullable: true })
   earlyPrint: HeartfeltEarlyPrint | null;
 
+  /**
+   * The printer the operator sent this unit's file to from the slicer (dragged onto its card on Live).
+   * Cleared once the unit starts printing anywhere, or is marked printed.
+   */
+  @Column({ type: "integer", nullable: true })
+  sentToPrinterId: number | null;
+
+  @Column({ type: "datetime", nullable: true })
+  sentToAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

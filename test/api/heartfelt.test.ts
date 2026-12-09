@@ -19,6 +19,7 @@ import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/ser
 import { colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
 import type { Repository } from "typeorm";
 import type { Test } from "supertest";
+import { createTestPrinter } from "./test-data/create-printer";
 import type TestAgent from "supertest/lib/agent";
 
 describe("unit references in file names", () => {
@@ -145,6 +146,38 @@ describe("printer suggestions", () => {
     expect(ranked[1].missing).toEqual([{ color: "#6F4C2F", type: "PLA", paletteName: "Chocolate" }]);
     expect(ranked[2].reasons).toContain("Free in 40 min");
     expect(ranked[3]).toMatchObject({ suitable: false });
+  });
+
+  it("counts units already sent to a printer from the slicer as time before it is free", () => {
+    const ranked = suggestPrinters(unit, [
+      // Same colours, but two prints already sent: about 2 h of known prints plus one with no estimate (3 h)
+      u1(1, ["#FEE5A5", "#6F4C2F"], { sentWaiting: { count: 2, seconds: 7200, unknown: 1 } }),
+      u1(2, ["#FEE5A5", "#6F4C2F"], { state: "printing", remainingSeconds: 1800 }),
+      u1(3, ["#FEE5A5", "#6F4C2F"], {
+        state: "printing",
+        remainingSeconds: 600,
+        sentWaiting: { count: 1, seconds: 2400, unknown: 0 },
+      }),
+    ]);
+    expect(ranked.map((r) => [r.printerId, r.freeInSeconds])).toEqual([
+      [2, 1800],
+      [3, 3000],
+      [1, 7200 + 3 * 3600],
+    ]);
+    expect(ranked[1].reasons).toEqual([
+      "Sliced for Snapmaker U1",
+      "All 2 colours loaded",
+      "Free in 50 min",
+      "1 already sent here (about 40 min)",
+    ]);
+    expect(ranked[2].reasons).toContain("2 already sent here (about 2 h, 1 with no time estimate)");
+
+    // Offline printers have no finish time, but the one with prints waiting still ranks after the other
+    const offline = suggestPrinters(unit, [
+      u1(1, [], { online: false, sentWaiting: { count: 1, seconds: 0, unknown: 1 } }),
+      u1(2, [], { online: false }),
+    ]);
+    expect(offline.map((r) => r.printerId)).toEqual([2, 1]);
   });
 
   it("offers a printer only units inside its colour range, matching any loaded AMS tray", () => {
@@ -512,6 +545,54 @@ describe("Heartfelt website orders", () => {
       live.mockRestore();
       farm.mockRestore();
     }
+  });
+
+  it("records the printer a unit was sent to from the slicer, keeps it off other printers and clears it on start", async () => {
+    const printer = await createTestPrinter(request);
+    await request.post(`${api}/units/ORD-0040-1/sent-to`).send({ printerId: 999999 }).expect(404);
+    await request.post(`${api}/units/ORD-0040-1/sent-to`).send({ printerId: "x" }).expect(400);
+    const sent = (await request.post(`${api}/units/ORD-0040-1/sent-to`).send({ printerId: printer.id }).expect(200))
+      .body;
+    expect(sent).toMatchObject({ ref: "ORD-0040-1", sentToPrinterId: printer.id });
+    expect(sent.sentToAt).toBeTruthy();
+
+    const ids = [printer.id, printer.id + 1];
+    const live = vi.spyOn(liveStatus, "listLive").mockResolvedValue(
+      ids.map((printerId) => ({
+        printerId,
+        name: `p${printerId}`,
+        enabled: true,
+        online: true,
+        state: "idle",
+        remainingSeconds: null,
+        filaments: [],
+        order: null,
+      })) as any,
+    );
+    const farm = vi
+      .spyOn(dispatch, "listStatus")
+      .mockResolvedValue(ids.map((printerId) => ({ printerId, printerModel: "Snapmaker U1" })) as any);
+    try {
+      // The sent unit is spoken for: no printer is offered it, and its printer gets no other suggestion
+      expect((await request.get(`${api}/next-prints`).expect(200)).body).toEqual({});
+      await request.post(`${api}/units/ORD-0040-1/sent-to`).send({ printerId: null }).expect(200);
+      expect(Object.keys((await request.get(`${api}/next-prints`).expect(200)).body)).toHaveLength(1);
+    } finally {
+      live.mockRestore();
+      farm.mockRestore();
+    }
+
+    // Starting the print anywhere clears it
+    await request.post(`${api}/units/ORD-0040-1/sent-to`).send({ printerId: printer.id }).expect(200);
+    await sync.trackPrints([{ printerId: printer.id, state: "printing", fileName: "ORD-0040-1 x.gcode" }]);
+    expect((await getOrder()).units.find((u: any) => u.ref === "ORD-0040-1")).toMatchObject({
+      printStatus: "printing",
+      sentToPrinterId: null,
+      sentToAt: null,
+    });
+    // Put it back as it was for the tests that follow
+    await sync.trackPrints([{ printerId: printer.id, state: "cancelled", fileName: "ORD-0040-1 x.gcode" }]);
+    await request.post(`${api}/units/ORD-0040-1/print-status`).send({ printStatus: null }).expect(200);
   });
 
   it("passes the cursor, ignores repeats and older versions, and keeps references on amendment", async () => {

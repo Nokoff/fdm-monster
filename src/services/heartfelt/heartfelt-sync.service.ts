@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { In, type Repository } from "typeorm";
+import { In, IsNull, Not, type Repository } from "typeorm";
+import type { SentBacklog } from "@/services/heartfelt/printer-suggestion";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { LoggerService } from "@/handlers/logger";
@@ -150,6 +151,9 @@ export interface HeartfeltUnitDto {
   fileVersion: number | null;
   printStartStage: string | null;
   earlyPrint: HeartfeltEarlyPrint | null;
+  /** The printer the operator sent the file to from the slicer (Live: dragged onto its card), until it starts */
+  sentToPrinterId: number | null;
+  sentToAt: Date | null;
   /** Problems staff should look at: print fixes, early prints, old file versions, ignored status events */
   warnings: UnitWarning[];
   /** Which printer models take its colour count, set per printer on the Farm page (colour-routing.ts) */
@@ -641,6 +645,50 @@ export class HeartfeltSyncService {
   }
 
   /**
+   * Records the printer the operator sent this unit's file to from the slicer (Snapmaker Orca, Bambu Studio), so
+   * the Live page shows it waiting on that printer's card. Null clears it. Nothing is sent to the printer.
+   */
+  async setSentTo(ref: string, printerId: number | null): Promise<HeartfeltUnit> {
+    const u = await this.unitRepository.findOneBy({ ref });
+    if (!u) throw new NotFoundException(`Unit ${ref} not found`);
+    if (printerId === null) {
+      this.clearSentTo(u);
+    } else {
+      // Throws when there is no such printer
+      await this.printerCache.getCachedPrinterOrThrowAsync(printerId);
+      if (u.removed) throw new BadRequestException(`Unit ${ref} is no longer in its order`);
+      if (u.sentToPrinterId !== printerId) u.sentToAt = new Date();
+      u.sentToPrinterId = printerId;
+    }
+    return this.unitRepository.save(u);
+  }
+
+  /**
+   * Units sent to each printer from the slicer that have not started yet, with the slicer's print time estimate
+   * from the downloaded file where there is one. Keyed by printer id; `exceptRef` is left out.
+   */
+  async sentBacklog(exceptRef?: string): Promise<Map<number, SentBacklog>> {
+    const units = await this.unitRepository.find({ where: { sentToPrinterId: Not(IsNull()), removed: false } });
+    const out = new Map<number, SentBacklog>();
+    for (const u of units) {
+      if (u.ref === exceptRef || !u.sentToPrinterId) continue;
+      const b = out.get(u.sentToPrinterId) ?? { count: 0, seconds: 0, unknown: 0 };
+      b.count++;
+      const meta = u.fileStorageId ? await this.fileStorageService.loadMetadata(u.fileStorageId).catch(() => null) : null;
+      const seconds = Number(meta?.gcodePrintTimeSeconds);
+      if (Number.isFinite(seconds) && seconds > 0) b.seconds += seconds;
+      else b.unknown++;
+      out.set(u.sentToPrinterId, b);
+    }
+    return out;
+  }
+
+  private clearSentTo(u: HeartfeltUnit) {
+    u.sentToPrinterId = null;
+    u.sentToAt = null;
+  }
+
+  /**
    * An admin starts a unit before Ready to Print (Mesh + Texture Approved or Awaiting Final Approval), e.g. to get
    * a long print going while the customer's final check is still out. Downloads the file if needed (approved or
    * not), adds it to the farm pool and records who did it.
@@ -698,6 +746,7 @@ export class HeartfeltSyncService {
     const previous = u.printStatus;
     u.printStatus = printStatus;
     u.printedAt = printStatus === "printed" ? new Date() : null;
+    if (printStatus === "printed") this.clearSentTo(u);
     const saved = await this.unitRepository.save(u);
     if (printStatus && printStatus !== previous) {
       const byRef = parseFileName(u.printedFileName).refs.some((r) => sameUnitRef(r.ref, u.ref));
@@ -930,6 +979,8 @@ export class HeartfeltSyncService {
         if (next === u.printStatus && u.printerId === p.printerId) continue;
         if (next === u.printStatus && next !== "printing") continue;
         if (next === "printing" && previous !== "printing") u.printStartStage = u.stage;
+        // Sent from the slicer and now on a printer (or done): it no longer waits on that printer's card
+        if (next === "printing" || next === "printed") this.clearSentTo(u);
         u.printStatus = next;
         u.printerId = p.printerId;
         u.printedFileName = p.fileName;
@@ -1028,6 +1079,8 @@ export class HeartfeltSyncService {
           fileVersion: u.fileVersion,
           printStartStage: u.printStartStage,
           earlyPrint: u.earlyPrint,
+          sentToPrinterId: u.sentToPrinterId ?? null,
+          sentToAt: u.sentToAt ?? null,
           warnings: this.unitWarnings(u, { website: website.get(u.ref) ?? null, lastPollAt }),
           route: routeUnit(
             {

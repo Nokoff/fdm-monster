@@ -46,6 +46,7 @@ import { FarmLiveSettings } from "@/entities/farm-live-settings.entity";
 import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-AddFarmLiveSettings";
 import { AddTangleAutoResume1796400000010 } from "@/migrations/1796400000010-AddTangleAutoResume";
 import { AddPrinterColourRange1796400000010 } from "@/migrations/1796400000010-AddPrinterColourRange";
+import { AddHeartfeltSentTo1796400000011 } from "@/migrations/1796400000011-AddHeartfeltSentTo";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -110,6 +111,7 @@ export const AppDataSource = new DataSource({
     AddFarmLiveSettings1796400000009,
     AddTangleAutoResume1796400000010,
     AddPrinterColourRange1796400000010,
+    AddHeartfeltSentTo1796400000011,
   ],
   subscribers: [],
 });
