@@ -65,8 +65,9 @@ export class LiveStatusService {
     const printers = await this.printerCache.listCachedPrinters(true);
     const cameras = await this.cameraRepository.find();
     const cameraByPrinter = new Map(cameras.filter((c) => c.printerId !== null).map((c) => [c.printerId!, c]));
+    // A printer whose colour range stops at 1 shows only the spool in the nozzle
     const singleColour = new Set(
-      (await this.farmStateRepository.find({ where: { singleColour: true } })).map((s) => s.printerId),
+      (await this.farmStateRepository.find({ where: { maxColours: 1 } })).map((s) => s.printerId),
     );
 
     return Promise.all(

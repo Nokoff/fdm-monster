@@ -1,4 +1,4 @@
-import { COLOUR_ROUTES, routeForColours, routeUnit } from "@/services/farm/colour-routing";
+import { colourRangeText, routeUnit, takesColours, type RoutingPrinter } from "@/services/farm/colour-routing";
 import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
 
 const filaments = (n: number) =>
@@ -9,70 +9,104 @@ const filaments = (n: number) =>
     grams: 1,
   }));
 
-const printer = (id: number, printerModel: string, slots = 9): SuggestionPrinter => ({
+// An example farm, set up on the Farm page; nothing here is built into the code
+const farm: RoutingPrinter[] = [
+  { printerModel: "Bambu Lab P1S", minColours: 1, maxColours: 1 },
+  { printerModel: "Snapmaker U1", minColours: 2, maxColours: 4 },
+  { printerModel: "Snapmaker U1", minColours: 2, maxColours: 4 },
+  { printerModel: "Bambu Lab H3C", minColours: 5, maxColours: 9 },
+];
+
+const printer = (id: number, r: RoutingPrinter, slots = 9): SuggestionPrinter => ({
   printerId: id,
-  name: `${printerModel} ${id}`,
+  name: `${r.printerModel} ${id}`,
   enabled: true,
   online: true,
   state: "idle",
   remainingSeconds: null,
-  printerModel,
+  printerModel: r.printerModel,
+  minColours: r.minColours,
+  maxColours: r.maxColours,
   bedClear: true,
   loaded: filaments(slots).map((f, i) => ({ label: `T${i}`, color: f.color, type: "PLA", loaded: true })),
 });
 
-describe("colour routing", () => {
-  it("has rules that do not overlap", () => {
-    for (const a of COLOUR_ROUTES) {
-      expect(a.minColours).toBeLessThanOrEqual(a.maxColours);
-      for (const b of COLOUR_ROUTES) {
-        if (a !== b) expect(a.maxColours < b.minColours || b.maxColours < a.minColours).toBe(true);
-      }
-    }
+describe("colour ranges", () => {
+  it("covers a colour count from the first to the last number, an empty end being no limit", () => {
+    expect(takesColours({ minColours: 2, maxColours: 4 }, 1)).toBe(false);
+    expect(takesColours({ minColours: 2, maxColours: 4 }, 2)).toBe(true);
+    expect(takesColours({ minColours: 2, maxColours: 4 }, 4)).toBe(true);
+    expect(takesColours({ minColours: 2, maxColours: 4 }, 5)).toBe(false);
+    expect(takesColours({ minColours: 5, maxColours: null }, 16)).toBe(true);
+    expect(takesColours({ minColours: null, maxColours: null }, 30)).toBe(true);
+    expect(takesColours({ minColours: 2, maxColours: 4 }, null)).toBe(true);
   });
 
-  it("sends 1 colour to the P1S, 2-4 to the Snapmaker U1 and 5-9 to the H3C", () => {
-    expect(routeForColours(1)?.label).toBe("P1S");
-    expect(routeForColours(2)?.label).toBe("Snapmaker U1");
-    expect(routeForColours(4)?.label).toBe("Snapmaker U1");
-    expect(routeForColours(5)?.label).toBe("Bambu H3C");
-    expect(routeForColours(9)?.label).toBe("Bambu H3C");
-    expect(routeForColours(10)).toBeNull();
-    expect(routeForColours(0)).toBeNull();
+  it("describes a range in words", () => {
+    expect(colourRangeText({ minColours: 1, maxColours: 1 })).toBe("1 colour");
+    expect(colourRangeText({ minColours: 2, maxColours: 4 })).toBe("2 to 4 colours");
+    expect(colourRangeText({ minColours: 5, maxColours: null })).toBe("5 or more colours");
+    expect(colourRangeText({ minColours: null, maxColours: 4 })).toBe("up to 4 colours");
+    expect(colourRangeText({ minColours: null, maxColours: null })).toBe("any number of colours");
+  });
+});
+
+describe("colour routing", () => {
+  it("sends each colour count to the printer models whose range covers it", () => {
+    expect(routeUnit({ filaments: filaments(1) }, farm).label).toBe("Bambu Lab P1S");
+    expect(routeUnit({ filaments: filaments(3) }, farm).label).toBe("Snapmaker U1");
+    expect(routeUnit({ filaments: filaments(7) }, farm).label).toBe("Bambu Lab H3C");
   });
 
   it("counts the file's distinct colours first, then the website's colour count", () => {
     const sameTwice = [{ color: "#FF0000" }, { color: "#ff0000" }, { color: "#00FF00" }];
-    expect(routeUnit({ filaments: sameTwice, colourCount: 8 })).toMatchObject({ colours: 2, label: "Snapmaker U1" });
-    expect(routeUnit({ filaments: [], colourCount: 6 })).toMatchObject({ colours: 6, label: "Bambu H3C" });
-    expect(routeUnit({ filaments: [], colourCount: null })).toMatchObject({ colours: null, problem: null });
-    expect(routeUnit({ colourCount: 12 }).problem).toMatch(/No printer is set for 12 colours/);
+    expect(routeUnit({ filaments: sameTwice, colourCount: 8 }, farm)).toMatchObject({ colours: 2 });
+    expect(routeUnit({ filaments: [], colourCount: 6 }, farm)).toMatchObject({ colours: 6, label: "Bambu Lab H3C" });
+    expect(routeUnit({ filaments: [], colourCount: null }, farm)).toEqual({
+      colours: null,
+      label: null,
+      problem: null,
+    });
   });
 
-  it("flags a file sliced for another printer than its colour count goes to", () => {
-    expect(routeUnit({ filaments: filaments(3), slicedFor: "Snapmaker U1" }).problem).toBeNull();
-    expect(routeUnit({ filaments: filaments(3), slicedFor: "Bambu Lab P1S" }).problem).toBe(
+  it("flags a colour count no printer takes, and a file sliced for the wrong printer", () => {
+    expect(routeUnit({ colourCount: 12 }, farm).problem).toBe(
+      "No printer takes 12 colours: set colour ranges on the Farm page",
+    );
+    expect(routeUnit({ filaments: filaments(3), slicedFor: "Snapmaker U1" }, farm).problem).toBeNull();
+    expect(routeUnit({ filaments: filaments(3), slicedFor: "Bambu Lab P1S" }, farm).problem).toBe(
       "3 colours go to the Snapmaker U1, but the file is sliced for Bambu Lab P1S",
     );
   });
 
-  it("only suggests printers of the routed model", () => {
-    const farm = [printer(1, "Bambu Lab P1S"), printer(2, "Snapmaker U1", 4), printer(3, "Bambu Lab H3C")];
-    const best = (n: number, slicedFor: string) =>
-      suggestPrinters({ printerModel: slicedFor, filaments: filaments(n) }, farm)
+  it("names every model that takes the count, and picks the one the file is sliced for", () => {
+    const overlapping = [...farm, { printerModel: "Bambu Lab X1C", minColours: null, maxColours: 4 }];
+    expect(routeUnit({ filaments: filaments(3) }, overlapping).label).toBe("Snapmaker U1 or Bambu Lab X1C");
+    expect(routeUnit({ filaments: filaments(3), slicedFor: "X1C" }, overlapping).label).toBe("Bambu Lab X1C");
+  });
+
+  it("only suggests printers whose colour range covers the print", () => {
+    const printers = farm.map((r, i) => printer(i + 1, r, r.printerModel === "Snapmaker U1" ? 4 : 9));
+    const fits = (n: number, slicedFor: string) =>
+      suggestPrinters({ printerModel: slicedFor, filaments: filaments(n) }, printers)
         .filter((s) => s.suitable)
-        .map((s) => s.printerId);
+        .map((s) => s.printerId)
+        .sort();
 
-    expect(best(1, "Bambu Lab P1S")).toEqual([1]);
-    expect(best(3, "Snapmaker U1")).toEqual([2]);
-    expect(best(7, "Bambu Lab H3C")).toEqual([3]);
-    // Sliced for the wrong printer: nowhere until it is sliced again
-    expect(best(3, "Bambu Lab P1S")).toEqual([]);
+    expect(fits(1, "Bambu Lab P1S")).toEqual([1]);
+    expect(fits(3, "Snapmaker U1")).toEqual([2, 3]);
+    expect(fits(7, "Bambu Lab H3C")).toEqual([4]);
+    // A 1-colour file sliced for the U1: the U1s take 2 to 4, so nowhere until it is sliced again
+    expect(fits(1, "Snapmaker U1")).toEqual([]);
 
-    const [p1s] = suggestPrinters({ printerModel: "Snapmaker U1", filaments: filaments(1) }, [farm[1]]);
-    expect(p1s.reasons).toContain("1 colour: goes to the P1S");
+    const [u1] = suggestPrinters({ printerModel: "Snapmaker U1", filaments: filaments(1) }, [printers[1]]);
+    expect(u1.reasons).toContain("Uses 1 colour, this printer takes 2 to 4 colours");
 
-    const next = assignNextPrints(farm, [
+    // The website's colour count is used until the file is read
+    const [early] = suggestPrinters({ printerModel: "Snapmaker U1", filaments: [], colourCount: 6 }, [printers[1]]);
+    expect(early.suitable).toBe(false);
+
+    const next = assignNextPrints(printers, [
       {
         ref: "ORD-0001-1",
         orderNumber: "0001",
@@ -85,6 +119,7 @@ describe("colour routing", () => {
         filaments: filaments(2),
       },
     ]);
-    expect(Object.keys(next)).toEqual(["2"]);
+    expect(Object.keys(next)).toHaveLength(1);
+    expect(["2", "3"]).toContain(Object.keys(next)[0]);
   });
 });

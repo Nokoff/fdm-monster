@@ -44,6 +44,7 @@ import { AddHeartfeltPrintFix1796400000007 } from "@/migrations/1796400000007-Ad
 import { AddPrinterSingleColour1796400000008 } from "@/migrations/1796400000008-AddPrinterSingleColour";
 import { FarmLiveSettings } from "@/entities/farm-live-settings.entity";
 import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-AddFarmLiveSettings";
+import { AddPrinterColourRange1796400000010 } from "@/migrations/1796400000010-AddPrinterColourRange";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -106,6 +107,7 @@ export const AppDataSource = new DataSource({
     AddHeartfeltPrintFix1796400000007,
     AddPrinterSingleColour1796400000008,
     AddFarmLiveSettings1796400000009,
+    AddPrinterColourRange1796400000010,
   ],
   subscribers: [],
 });

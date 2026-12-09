@@ -322,7 +322,7 @@ describe("GET /farm/live", () => {
 
     await request
       .put(`${AppConstants.apiRoute}/farm/printers/${created.body.id}`)
-      .send({ singleColour: true })
+      .send({ minColours: 1, maxColours: 1 })
       .expect(200);
     const after = (await request.get(`${AppConstants.apiRoute}/farm/live`).expect(200)).body;
     expect(after.find((p: any) => p.printerId === created.body.id).singleColour).toBe(true);

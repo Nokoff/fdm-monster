@@ -36,11 +36,28 @@ export function jobColourCount(metadata?: PrintJobMetadata | null): number {
   return Math.max(1, grams.filter((g) => typeof g === "number" && g > 0).length);
 }
 
-/** Whether a farm-pool job fits a printer: same model, and one colour when the printer is kept for single colour. */
+/** A printer's colour range from the Farm page (see colour-routing.ts); null = no limit */
+export interface ColourRange {
+  minColours: number | null;
+  maxColours: number | null;
+}
+
+/** Whether a printer's colour range covers a print with this many colours (an unknown count always fits) */
+export function takesColours(range: ColourRange, colours: number | null | undefined): boolean {
+  if (!colours) return true;
+  if (range.minColours && colours < range.minColours) return false;
+  if (range.maxColours && colours > range.maxColours) return false;
+  return true;
+}
+
+/** Whether a farm-pool job fits a printer: same model, and a colour count inside the printer's colour range. */
 export function poolJobFits(
   metadata: PrintJobMetadata | null | undefined,
-  printer: { printerModel?: string | null; singleColour?: boolean },
+  printer: { printerModel?: string | null; minColours?: number | null; maxColours?: number | null },
 ): boolean {
   if (!printerModelMatches(jobPrinterModel(metadata), printer.printerModel)) return false;
-  return !printer.singleColour || jobColourCount(metadata) <= 1;
+  return takesColours(
+    { minColours: printer.minColours ?? null, maxColours: printer.maxColours ?? null },
+    jobColourCount(metadata),
+  );
 }

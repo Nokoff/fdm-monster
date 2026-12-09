@@ -20,9 +20,16 @@ export class PrinterFarmState {
   @Column({ default: false })
   autoDispatch: boolean;
 
-  /** Only offered single-colour prints, even when an AMS or several toolheads are fitted */
-  @Column({ default: false })
-  singleColour: boolean;
+  /**
+   * The fewest and most colours a print may use to go to this printer, set on the Farm page; null = no limit.
+   * E.g. a P1S kept for single colour takes 1 to 1, a Snapmaker U1 2 to 4. (Replaces the old singleColour
+   * column, which is no longer read.)
+   */
+  @Column({ type: "integer", nullable: true })
+  minColours: number | null;
+
+  @Column({ type: "integer", nullable: true })
+  maxColours: number | null;
 
   /** Slicer printer model this printer accepts from the farm pool, e.g. "Bambu Lab P1S" or "Snapmaker U1" */
   @Column({ type: "varchar", nullable: true })

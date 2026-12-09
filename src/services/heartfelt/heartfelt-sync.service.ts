@@ -1,4 +1,4 @@
-import { routeUnit, type UnitRoute } from "@/services/farm/colour-routing";
+import { routeUnit, type RoutingPrinter, type UnitRoute } from "@/services/farm/colour-routing";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import {
   HeartfeltUnit,
 } from "@/entities/heartfelt.entity";
 import { PrintJob } from "@/entities/print-job.entity";
+import { PrinterFarmState } from "@/entities/printer-farm-state.entity";
 import { FileStorageService } from "@/services/file-storage.service";
 import { FileAnalysisService } from "@/services/file-analysis.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
@@ -151,7 +152,7 @@ export interface HeartfeltUnitDto {
   earlyPrint: HeartfeltEarlyPrint | null;
   /** Problems staff should look at: print fixes, early prints, old file versions, ignored status events */
   warnings: UnitWarning[];
-  /** Which printer model its colour count sends it to (services/farm/colour-routing.ts) */
+  /** Which printer models take its colour count, set per printer on the Farm page (colour-routing.ts) */
   route: UnitRoute;
 }
 
@@ -249,6 +250,7 @@ export class HeartfeltSyncService {
   private readonly unitRepository: Repository<HeartfeltUnit>;
   private readonly stateRepository: Repository<HeartfeltSyncState>;
   private readonly jobRepository: Repository<PrintJob>;
+  private readonly farmStateRepository: Repository<PrinterFarmState>;
   private polling: Promise<PollResult> | null = null;
   downloadsPerPoll = 2;
 
@@ -268,6 +270,7 @@ export class HeartfeltSyncService {
     this.unitRepository = ds.getRepository(HeartfeltUnit);
     this.stateRepository = ds.getRepository(HeartfeltSyncState);
     this.jobRepository = ds.getRepository(PrintJob);
+    this.farmStateRepository = ds.getRepository(PrinterFarmState);
   }
 
   isConfigured() {
@@ -961,7 +964,11 @@ export class HeartfeltSyncService {
     const jobs = jobIds.length ? await this.jobRepository.find({ where: { id: In(jobIds) } }) : [];
     const jobStatus = new Map(jobs.map((j) => [j.id, j.status]));
     const website = await this.heartfeltStatusService.latestByUnit(orders.flatMap((o) => o.units.map((u) => u.ref)));
-    const dtos = orders.map((o) => this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt));
+    // Each printer's model and colour range from the Farm page decide where a unit goes
+    const routing: RoutingPrinter[] = (await this.farmStateRepository.find()).filter((p) => p.printerModel);
+    const dtos = orders.map((o) =>
+      this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing),
+    );
     return includeDone ? dtos : dtos.filter((o) => o.status === "paid" && o.progress.printed < o.progress.units);
   }
 
@@ -981,6 +988,7 @@ export class HeartfeltSyncService {
     palette: HeartfeltSyncState["palette"],
     website: Map<string, UnitWebsiteStatus>,
     lastPollAt: Date | null = null,
+    routing: RoutingPrinter[] = [],
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
@@ -1018,11 +1026,14 @@ export class HeartfeltSyncService {
           printStartStage: u.printStartStage,
           earlyPrint: u.earlyPrint,
           warnings: this.unitWarnings(u, { website: website.get(u.ref) ?? null, lastPollAt }),
-          route: routeUnit({
-            filaments: u.filaments,
-            colourCount: u.colourCount,
-            slicedFor: u.printerModel ?? u.printFile?.printer_model ?? null,
-          }),
+          route: routeUnit(
+            {
+              filaments: u.filaments,
+              colourCount: u.colourCount,
+              slicedFor: u.printerModel ?? u.printFile?.printer_model ?? null,
+            },
+            routing,
+          ),
         };
       });
     const counted = units.filter((u) => !u.removed);

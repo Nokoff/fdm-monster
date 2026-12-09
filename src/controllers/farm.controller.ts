@@ -15,7 +15,8 @@ const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
 const settingsSchema = z.object({
   autoDispatch: z.boolean().optional(),
-  singleColour: z.boolean().optional(),
+  minColours: z.number().int().min(1).max(64).nullable().optional(),
+  maxColours: z.number().int().min(1).max(64).nullable().optional(),
   printerModel: z.string().trim().max(120).nullable().optional(),
 });
 const powerLossSchema = z.object({ enabled: z.boolean() });

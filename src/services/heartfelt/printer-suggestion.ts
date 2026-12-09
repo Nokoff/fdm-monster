@@ -1,6 +1,6 @@
 import type { HeartfeltFilament } from "@/entities/heartfelt.entity";
 import { printerModelMatches } from "@/services/farm/printer-model.util";
-import { COLOUR_ROUTES, printerTakesRoute, routeUnit, type ColourRoute } from "@/services/farm/colour-routing";
+import { colourRangeText, takesColours } from "@/services/farm/colour-routing";
 import { COLOUR_MATCH_DISTANCE, colourDistance, nearestPaletteName } from "./colour.util";
 
 export interface SuggestionPrinter {
@@ -13,8 +13,9 @@ export interface SuggestionPrinter {
   /** Model configured on the Farm page */
   printerModel: string | null;
   bedClear: boolean;
-  /** Set on the Farm page: only single-colour prints, whatever the AMS or toolheads hold */
-  singleColour?: boolean;
+  /** Set on the Farm page: the fewest and most colours a print may use here; null = no limit */
+  minColours?: number | null;
+  maxColours?: number | null;
   loaded: { label: string; color: string | null; type: string | null; loaded: boolean }[];
 }
 
@@ -80,12 +81,11 @@ export function assignNextPrints(
   printers: (SuggestionPrinter & { currentOrder?: string | null })[],
   candidates: NextPrintCandidate[],
   palette: { name: string; hex: string }[] = [],
-  routes: readonly ColourRoute[] = COLOUR_ROUTES,
 ): Record<number, NextPrintSuggestion> {
   const takers = printers.filter((p) => p.online && TAKES_NEXT_PRINT.includes(p.state));
   const currentOrder = new Map(takers.map((p) => [p.printerId, p.currentOrder]));
   const pairs = candidates.flatMap((unit) =>
-    suggestPrinters(unit, takers, palette, routes)
+    suggestPrinters(unit, takers, palette)
       .filter((fit) => fit.suitable)
       .map((fit) => ({ unit, fit, sameOrder: currentOrder.get(fit.printerId) === unit.orderNumber })),
   );
@@ -136,22 +136,18 @@ function minutes(s: number) {
 
 /**
  * Farm fork: ranks printers for one website unit. A printer must match the model the file was sliced for and
- * the model its colour count is routed to (see COLOUR_ROUTES); among those, fewer spool swaps win, then the
- * soonest free.
+ * its colour range (Farm page) must cover the colours the print uses; among those, fewer spool swaps win, then
+ * the soonest free.
  */
 export function suggestPrinters(
   unit: SuggestionUnit,
   printers: SuggestionPrinter[],
   palette: { name: string; hex: string }[] = [],
-  routes: readonly ColourRoute[] = COLOUR_ROUTES,
 ): PrinterSuggestion[] {
   const needed = unit.filaments.filter((f) => f.color);
   const distinct = needed.filter((f, i) => needed.findIndex((g) => g.color === f.color) === i);
-  // Colour routing (services/farm/colour-routing.ts): 1 colour, 2-4 and 5+ each go to their own printer model
-  const route = routeUnit(
-    { filaments: unit.filaments, colourCount: unit.colourCount, slicedFor: unit.printerModel },
-    routes,
-  );
+  // The file's colours, or the website's count until the file is read
+  const colours = distinct.length || unit.colourCount || 0;
 
   return printers
     .map((p): PrinterSuggestion => {
@@ -168,15 +164,6 @@ export function suggestPrinters(
           reasons.push(`Sliced for ${unit.printerModel}, this is ${p.printerModel}`);
         } else {
           reasons.push(`Sliced for ${unit.printerModel}`);
-        }
-      }
-
-      if (route.printerModel) {
-        if (!printerTakesRoute(route, p.printerModel)) {
-          suitable = false;
-          reasons.push(`${route.colours} colour${route.colours === 1 ? "" : "s"}: goes to the ${route.label}`);
-        } else {
-          reasons.push(`${route.colours} colour${route.colours === 1 ? "" : "s"}: ${route.label}`);
         }
       }
 
@@ -201,11 +188,11 @@ export function suggestPrinters(
               .join(", ")}`,
           );
       }
-      if (p.singleColour) {
-        if (distinct.length > 1) {
-          suitable = false;
-          reasons.push(`Uses ${distinct.length} colours, this printer is kept for single-colour prints`);
-        }
+      // Colour range set on the Farm page (colour-routing.ts)
+      const range = { minColours: p.minColours ?? null, maxColours: p.maxColours ?? null };
+      if (!takesColours(range, colours)) {
+        suitable = false;
+        reasons.push(`Uses ${colours} colour${colours === 1 ? "" : "s"}, this printer takes ${colourRangeText(range)}`);
       } else if (p.loaded.length && distinct.length > p.loaded.length) {
         suitable = false;
         reasons.push(`Uses ${distinct.length} colours, printer holds ${p.loaded.length}`);

@@ -108,13 +108,14 @@ describe("single-colour printers", () => {
     expect(jobColourCount(null)).toBe(1);
   });
 
-  it("only takes one-colour pool jobs on a single-colour printer", () => {
+  it("only takes pool jobs inside the printer's colour range", () => {
     const twoColour = { printerModel: "Bambu Lab P1S", filamentUsedGrams: [10, 4] } as any;
+    const oneColour = { ...twoColour, filamentUsedGrams: [10, 0] };
     expect(poolJobFits(twoColour, { printerModel: "P1S" })).toBe(true);
-    expect(poolJobFits(twoColour, { printerModel: "P1S", singleColour: true })).toBe(false);
-    expect(poolJobFits({ ...twoColour, filamentUsedGrams: [10, 0] }, { printerModel: "P1S", singleColour: true })).toBe(
-      true,
-    );
+    expect(poolJobFits(twoColour, { printerModel: "P1S", minColours: 1, maxColours: 1 })).toBe(false);
+    expect(poolJobFits(oneColour, { printerModel: "P1S", minColours: 1, maxColours: 1 })).toBe(true);
+    expect(poolJobFits(oneColour, { printerModel: "P1S", minColours: 2, maxColours: 4 })).toBe(false);
+    expect(poolJobFits(twoColour, { printerModel: "P1S", minColours: 2, maxColours: null })).toBe(true);
   });
 });
 
@@ -156,10 +157,10 @@ describe(FarmController.name, () => {
     expect(pool.map((j: any) => j.fileName)).toEqual(["x1c.gcode.3mf", "unknown.gcode"]);
   });
 
-  it("skips multi-colour pool jobs for a single-colour printer", async () => {
+  it("skips pool jobs outside a printer's colour range", async () => {
     const id = await createPrinter("Single colour A1");
     await readyPrinter(id, "A1 mini");
-    await request.put(`${base}/printers/${id}`).send({ singleColour: true }).expect(200);
+    await request.put(`${base}/printers/${id}`).send({ minColours: 1, maxColours: 1 }).expect(200);
     await addJob({
       fileName: "two-colour.gcode.3mf",
       queuePosition: 0,
@@ -172,7 +173,10 @@ describe(FarmController.name, () => {
     });
 
     const status = (await request.get(`${base}/printers`)).body.find((p: any) => p.printerId === id);
-    expect(status).toMatchObject({ singleColour: true, matchingPoolJobs: 1 });
+    expect(status).toMatchObject({ minColours: 1, maxColours: 1, matchingPoolJobs: 1 });
+
+    // A range the wrong way round is refused
+    await request.put(`${base}/printers/${id}`).send({ minColours: 4, maxColours: 2 }).expect(400);
 
     const res = await request.post(`${base}/dispatch`).expect(200);
     expect(res.body).toEqual([{ printerId: id, jobId: one.id, fileName: "one-colour.gcode.3mf", source: "farm-pool" }]);

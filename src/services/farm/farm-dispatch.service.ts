@@ -24,7 +24,9 @@ export interface FarmPrinterStatus {
   busy: boolean;
   bedClear: boolean;
   autoDispatch: boolean;
-  singleColour: boolean;
+  /** Colour range set on the Farm page (null = no limit) */
+  minColours: number | null;
+  maxColours: number | null;
   printerModel: string | null;
   bedStateChangedAt: Date | null;
   bedStateReason: string | null;
@@ -102,11 +104,20 @@ export class FarmDispatchService {
 
   async updateSettings(
     printerId: number,
-    settings: { autoDispatch?: boolean; singleColour?: boolean; printerModel?: string | null },
+    settings: {
+      autoDispatch?: boolean;
+      minColours?: number | null;
+      maxColours?: number | null;
+      printerModel?: string | null;
+    },
   ): Promise<PrinterFarmState> {
     const state = await this.getState(printerId);
     if (settings.autoDispatch !== undefined) state.autoDispatch = settings.autoDispatch;
-    if (settings.singleColour !== undefined) state.singleColour = settings.singleColour;
+    if (settings.minColours !== undefined) state.minColours = settings.minColours || null;
+    if (settings.maxColours !== undefined) state.maxColours = settings.maxColours || null;
+    if (state.minColours && state.maxColours && state.minColours > state.maxColours) {
+      throw new BadRequestException("The colour range's first number must not be above the last");
+    }
     if (settings.printerModel !== undefined) state.printerModel = settings.printerModel?.trim() || null;
     return this.stateRepository.save(state);
   }
@@ -143,7 +154,11 @@ export class FarmDispatchService {
       const busy = await this.isBusy(printer.id);
       const queuedJobs = await this.jobRepository.count({ where: { printerId: printer.id, status: "QUEUED" } });
       const matchingPoolJobs = pool.filter((j) =>
-        poolJobFits(j.metadata, { printerModel: state?.printerModel, singleColour: state?.singleColour }),
+        poolJobFits(j.metadata, {
+          printerModel: state?.printerModel,
+          minColours: state?.minColours,
+          maxColours: state?.maxColours,
+        }),
       ).length;
       const status: FarmPrinterStatus = {
         printerId: printer.id,
@@ -155,7 +170,8 @@ export class FarmDispatchService {
         busy,
         bedClear: state?.bedClear ?? false,
         autoDispatch: state?.autoDispatch ?? false,
-        singleColour: state?.singleColour ?? false,
+        minColours: state?.minColours ?? null,
+        maxColours: state?.maxColours ?? null,
         printerModel: state?.printerModel ?? null,
         bedStateChangedAt: state?.bedStateChangedAt ?? null,
         bedStateReason: state?.bedStateReason ?? null,
