@@ -308,7 +308,17 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
 
       const subState = Object.keys(data)[0] as keyof SubscriptionType;
       if (Object.keys((this.printerObjects as PrinterObjectsQueryDto<SubscriptionType>).status).includes(subState)) {
-        this.printerObjects.status = { ...this.printerObjects.status, ...data };
+        // Moonraker sends only the changed fields of each object (e.g. print_stats: { print_duration }), so merge per
+        // object; a shallow merge drops print_stats.state and every Klipper printer then reads as offline
+        const status = { ...this.printerObjects.status } as Record<string, any>;
+        for (const [key, value] of Object.entries(data as Record<string, any>)) {
+          const previous = status[key];
+          status[key] =
+            value && typeof value === "object" && !Array.isArray(value) && previous && typeof previous === "object"
+              ? { ...previous, ...value }
+              : value;
+        }
+        this.printerObjects.status = status as typeof this.printerObjects.status;
         this.printerObjects.eventtime = eventtime;
         await this.emitCurrentEvent(this.printerObjects);
       } else {
