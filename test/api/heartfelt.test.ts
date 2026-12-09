@@ -962,6 +962,43 @@ describe("Heartfelt website orders", () => {
       await sync.trackPrints([{ printerId: 9, printerName: "Shelf", state: "cancelled", fileName: name }]);
     });
 
+    it("prints a unit again once it is back from a print fix, even though the broken file was printed", async () => {
+      const order45 = (version: number, units: any[]) => ({ ...order(version, units), id: "hc_0045", number: "0045" });
+      const unit45 = async () =>
+        (await request.get(`${api}/orders`).expect(200)).body
+          .find((o: any) => o.id === "hc_0045")
+          .units.find((u: any) => u.ref === "ORD-0045-1");
+      linkValid = "new";
+      orders = [order45(1, [unit("ORD-0045-1", 1, "ready_for_print", printFile("new", { version: 1 }))])];
+      await request.post(`${api}/sync`).expect(200);
+
+      // The broken v1 prints, then production sends it back for a fix
+      const name = "ORD-0045-1 Thandi M.gcode.3mf";
+      await sync.trackPrints([{ printerId: 12, state: "printing", fileName: name }]);
+      await sync.trackPrints([{ printerId: 12, state: "complete", fileName: name }]);
+      expect(await unit45()).toMatchObject({ printStatus: "printed" });
+      orders = [order45(2, [unit("ORD-0045-1", 1, "print_fix", printFile("new", { version: 1 }))])];
+      await request.post(`${api}/sync`).expect(200);
+      expect(await unit45()).toMatchObject({ stage: "print_fix", printStatus: "printed" });
+
+      // Fixed: back at Ready to Print, so it is no longer counted as printed
+      orders = [order45(3, [unit("ORD-0045-1", 1, "ready_for_print", printFile("new", { version: 2 }))])];
+      await request.post(`${api}/sync`).expect(200);
+      expect(await unit45()).toMatchObject({ stage: "ready_for_print", printStatus: null, printedAt: null });
+
+      // The printer still showing the finished broken print does not mark it printed again
+      const printedEvents = await events.countBy({ unitRef: "ORD-0045-1", status: "printed" });
+      expect(await sync.trackPrints([{ printerId: 12, state: "complete", fileName: name }])).toEqual([]);
+      expect(await unit45()).toMatchObject({ printStatus: null });
+      expect(await events.countBy({ unitRef: "ORD-0045-1", status: "printed" })).toBe(printedEvents);
+
+      // The real reprint of the fixed file is tracked as usual
+      const fixed = "ORD-0045-1 Thandi M v2.gcode.3mf";
+      await sync.trackPrints([{ printerId: 12, state: "printing", fileName: fixed }]);
+      await sync.trackPrints([{ printerId: 12, state: "complete", fileName: fixed }]);
+      expect(await unit45()).toMatchObject({ printStatus: "printed" });
+    });
+
     it("lets only admins print a unit early, and records who did it", async () => {
       orders = [
         order43(4, [

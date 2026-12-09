@@ -441,6 +441,19 @@ export class HeartfeltSyncService {
           );
           this.logger.warn(`${ref} moved from ${previousStage} back to ${u.stage}`);
         }
+        // Back from a print fix: what it printed before was the broken file, so it has to print again. A print
+        // still running is left alone (the alert for it stays)
+        if (
+          previousStage === PRINT_FIX_STAGE &&
+          u.printStatus &&
+          u.printStatus !== "printing" &&
+          !PRINTED_STAGES.includes(u.stage)
+        ) {
+          this.logger.log(`${ref} is back from a print fix: clearing its earlier print (${u.printStatus})`);
+          u.printStatus = null;
+          u.printedAt = null;
+          u.printStartStage = null;
+        }
       }
       toSave.push(u);
     }
@@ -974,7 +987,12 @@ export class HeartfeltSyncService {
         const previous = u.printStatus;
         let next: string | null = u.printStatus;
         if (p.state === "printing" || p.state === "paused") next = "printing";
-        else if (p.state === "complete" && u.printStatus !== "printed") next = "printed";
+        else if (p.state === "complete" && u.printStatus !== "printed") {
+          // A printer keeps showing its last finished job: after the print was cleared (back from a print fix, or
+          // by hand) that same job is not a new print and must not be reported as printed again
+          const sameFinishedJob = !u.printStatus && u.printedFileName === p.fileName && u.printerId === p.printerId;
+          if (!sameFinishedJob) next = "printed";
+        }
         else if ((p.state === "error" || p.state === "cancelled") && u.printStatus === "printing") next = "failed";
         if (next === u.printStatus && u.printerId === p.printerId) continue;
         if (next === u.printStatus && next !== "printing") continue;
