@@ -61,6 +61,8 @@ export const DITokens = {
   farmCostingService: "farmCostingService",
   farmOrderService: "farmOrderService",
   liveStatusService: "liveStatusService",
+  powerLossResumeService: "powerLossResumeService",
+  powerLossResumeTask: "powerLossResumeTask",
   heartfeltClient: "heartfeltClient",
   heartfeltSyncService: "heartfeltSyncService",
   heartfeltStatusService: "heartfeltStatusService",

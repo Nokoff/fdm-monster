@@ -9,6 +9,7 @@ import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FarmCostingService } from "@/services/farm/farm-costing.service";
 import { calculateCost } from "@/services/farm/cost-calculator";
 import { LiveStatusService } from "@/services/farm/live-status.service";
+import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
@@ -17,6 +18,7 @@ const settingsSchema = z.object({
   singleColour: z.boolean().optional(),
   printerModel: z.string().trim().max(120).nullable().optional(),
 });
+const powerLossSchema = z.object({ enabled: z.boolean() });
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });
 const reorderSchema = z.object({ jobIds: z.array(z.number().int().positive()) });
 const money = z.number().min(0).max(1_000_000);
@@ -55,6 +57,7 @@ export class FarmController {
     private readonly farmDispatchService: FarmDispatchService,
     private readonly farmCostingService: FarmCostingService,
     private readonly liveStatusService: LiveStatusService,
+    private readonly powerLossResumeService: PowerLossResumeService,
   ) {}
 
   // ---- live dashboard ---------------------------------------------------------------------------
@@ -72,6 +75,20 @@ export class FarmController {
     const { contentType, body } = await this.liveStatusService.thumbnail(id);
     res.set({ "Content-Type": contentType, "Cache-Control": "private, max-age=60" });
     res.send(body);
+  }
+
+  /** Live page switch: restart Klipper and resume the saved print after a power cut */
+  @GET()
+  @route("/live/power-loss-resume")
+  async getPowerLossResume(_req: Request, res: Response) {
+    res.send(await this.powerLossResumeService.getStatus());
+  }
+
+  @PUT()
+  @route("/live/power-loss-resume")
+  async setPowerLossResume(req: Request, res: Response) {
+    const { enabled } = await validateInput(req.body, powerLossSchema);
+    res.send(await this.powerLossResumeService.setEnabled(enabled));
   }
 
   // ---- costing ----------------------------------------------------------------------------------

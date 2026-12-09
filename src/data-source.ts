@@ -42,6 +42,8 @@ import { AddHeartfeltOrders1796400000005 } from "@/migrations/1796400000005-AddH
 import { AddHeartfeltStatusEvents1796400000006 } from "@/migrations/1796400000006-AddHeartfeltStatusEvents";
 import { AddHeartfeltPrintFix1796400000007 } from "@/migrations/1796400000007-AddHeartfeltPrintFix";
 import { AddPrinterSingleColour1796400000008 } from "@/migrations/1796400000008-AddPrinterSingleColour";
+import { FarmLiveSettings } from "@/entities/farm-live-settings.entity";
+import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-AddFarmLiveSettings";
 
 const databaseFilePath = getDatabaseFilePath();
 
@@ -74,6 +76,7 @@ export const AppDataSource = new DataSource({
     HeartfeltUnit,
     HeartfeltSyncState,
     HeartfeltStatusEvent,
+    FarmLiveSettings,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -102,6 +105,7 @@ export const AppDataSource = new DataSource({
     AddHeartfeltStatusEvents1796400000006,
     AddHeartfeltPrintFix1796400000007,
     AddPrinterSingleColour1796400000008,
+    AddFarmLiveSettings1796400000009,
   ],
   subscribers: [],
 });
