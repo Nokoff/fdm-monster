@@ -6,12 +6,13 @@ import type { MoonrakerTarget } from "./power-loss-resume";
  * Server version of tools/u1-autoresume.mjs.
  *
  * Safety:
- *  - Only acts when the printer is paused AND the latest "// Pausing..." in the console came within 5 s of a
- *    tangle alert for one of the chosen toolheads. Any other pause (manual, runout, error) is left alone.
+ *  - Only acts when the printer is paused AND the latest "// Pausing..." in the console came within 30 s of a
+ *    tangle alert for one of the chosen toolheads. Any other pause (manual, runout, error) is left alone, and
+ *    reported once as "left".
  *  - Waits a grace period after the pause, so a person can step in.
  *  - Stops resuming a printer that pauses too often (possibly a real tangle) and reports it once.
  */
-export type TangleAction = "resume" | "gave-up";
+export type TangleAction = "resume" | "gave-up" | "left";
 
 export interface TangleEvent {
   at: string;
@@ -41,13 +42,25 @@ const DEFAULTS: TangleResumeOptions = {
 const PAUSING_RE = /\/\/ Pausing\.\.\./;
 const RESUMING_RE = /\/\/ Resuming\.\.\./;
 const TANGLE_RE = /filament_entangle_detect\].*extruder\[(\d+)\].*tangled/i;
-/** The alert is logged just before the pause it causes */
-const CAUSE_WINDOW_S = 5;
+/**
+ * The alert is logged before the pause it causes, but the U1 finishes its queued moves first: seen 5.4 s
+ * apart on 2026-12-10. Measured in seconds, not console lines, since a temperature line is logged every second.
+ */
+export const CAUSE_WINDOW_S = 30;
+/** How far back to look for an alert to explain a pause that was left alone */
+const NEAR_WINDOW_S = 120;
 
 interface GcodeLine {
   message: string;
   time: number;
   type?: string;
+}
+
+export interface TangleAlert {
+  extruder: number;
+  /** Seconds between the alert and the pause */
+  secondsBefore: number;
+  message: string;
 }
 
 export interface PauseInfo {
@@ -56,6 +69,8 @@ export interface PauseInfo {
   /** Extruder index of the tangle alert that caused the pause, if any */
   extruder: number | null;
   cause: string | null;
+  /** The latest tangle alert before the pause (up to 2 minutes back), even one too early to have caused it */
+  alert: TangleAlert | null;
 }
 
 /** Finds the latest pause in the console and whether a tangle alert caused it. */
@@ -70,12 +85,40 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
   if (pauseIdx < 0) return null;
   const pause = store[pauseIdx];
   const resumedAfter = store.slice(pauseIdx + 1).some((g) => RESUMING_RE.test(g.message));
-  const cause = store
-    .slice(Math.max(0, pauseIdx - 10), pauseIdx)
-    .reverse()
-    .find((g) => pause.time - g.time <= CAUSE_WINDOW_S && TANGLE_RE.test(g.message));
-  const extruder = cause ? Number(TANGLE_RE.exec(cause.message)![1]) : null;
-  return { time: pause.time, resumedAfter, extruder, cause: cause?.message.replace(/^\/\/\s*/, "").trim() ?? null };
+
+  let alert: TangleAlert | null = null;
+  for (let i = pauseIdx - 1; i >= 0; i--) {
+    const g = store[i];
+    const secondsBefore = pause.time - g.time;
+    if (secondsBefore > NEAR_WINDOW_S) break;
+    // An alert before an earlier pause or resume belongs to that one
+    if (PAUSING_RE.test(g.message) || RESUMING_RE.test(g.message)) break;
+    const match = TANGLE_RE.exec(g.message);
+    if (match) {
+      alert = { extruder: Number(match[1]), secondsBefore, message: g.message.replace(/^\/\/\s*/, "").trim() };
+      break;
+    }
+  }
+  const caused = alert && alert.secondsBefore <= CAUSE_WINDOW_S ? alert : null;
+  return {
+    time: pause.time,
+    resumedAfter,
+    extruder: caused?.extruder ?? null,
+    cause: caused?.message ?? null,
+    alert,
+  };
+}
+
+/** Why a pause on a printer with chosen toolheads was not resumed */
+export function leftAloneReason(pause: PauseInfo, extruders: number[]): string {
+  const a = pause.alert;
+  if (a && extruders.includes(a.extruder) && pause.extruder === null) {
+    return `Paused ${a.secondsBefore.toFixed(0)} s after a tangle alert on T${a.extruder}, too long after to be sure it caused the pause: left for you.`;
+  }
+  if (pause.extruder !== null) {
+    return `Paused by a tangle alert on T${pause.extruder}, which is not chosen: left for you.`;
+  }
+  return "Paused, not by a tangle alert: left for you.";
 }
 
 export class TangleResumer {
@@ -105,8 +148,9 @@ export class TangleResumer {
     const pause = lastPause(store);
     if (!pause || pause.resumedAfter || pause.time === this.lastHandledPause.get(id)) return null;
     if (pause.extruder === null || !extruders.includes(pause.extruder)) {
-      this.lastHandledPause.set(id, pause.time); // another reason, or a toolhead not chosen: leave it alone
-      return null;
+      // Another reason, or a toolhead not chosen: leave it alone, and say so once
+      this.lastHandledPause.set(id, pause.time);
+      return this.event(target, "left", leftAloneReason(pause, extruders));
     }
 
     const now = this.now();

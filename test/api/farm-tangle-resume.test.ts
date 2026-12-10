@@ -55,8 +55,33 @@ describe("lastPause", () => {
     });
   });
 
+  it("links an alert several seconds before the pause, past a temperature line each second", () => {
+    // Kitchen Counter, 2026-12-10: alert 5.36 s before the pause, with a temperature report each second between
+    const store = [
+      { message: "// [filament_entangle_detect] extruder[2] filament has tangled!", time: PAUSE_AT - 5.36 },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        message: "B:65.0 /65.0 T2:219.8 /65.0",
+        time: PAUSE_AT - 5 + i * 0.4,
+      })),
+      { message: "// Pausing...", time: PAUSE_AT },
+    ];
+    expect(lastPause(store)).toMatchObject({ extruder: 2, alert: { extruder: 2 } });
+  });
+
+  it("does not take an alert from before an earlier pause or resume", () => {
+    const store = [
+      ...tangleConsole(2, 10).slice(0, 2),
+      { message: "// Resuming...", time: PAUSE_AT - 5 },
+      { message: "// Pausing...", time: PAUSE_AT },
+    ];
+    expect(lastPause(store)).toMatchObject({ extruder: null, alert: null });
+  });
+
   it("ignores an alert long before the pause, and notices a resume after it", () => {
-    expect(lastPause(tangleConsole(2, 60))?.extruder).toBeNull();
+    const late = lastPause(tangleConsole(2, 60));
+    expect(late?.extruder).toBeNull();
+    expect(late?.alert).toMatchObject({ extruder: 2, secondsBefore: 60 });
+    expect(lastPause(tangleConsole(2, 300))?.alert).toBeNull();
     const resumed = [...tangleConsole(), { message: "// Resuming...", time: PAUSE_AT + 40 }];
     expect(lastPause(resumed)?.resumedAfter).toBe(true);
     expect(lastPause([{ message: "ok", time: 1 }])).toBeNull();
@@ -86,15 +111,26 @@ describe("TangleResumer", () => {
     expect(posts).toHaveLength(1);
   });
 
-  it("leaves a tangle on a toolhead that was not chosen, and other pauses, alone", async () => {
+  it("leaves a tangle on a toolhead that was not chosen, and other pauses, alone, saying so once", async () => {
     const other = fakeMoonraker(tangleConsole(1));
     clock += 60_000;
-    expect(await new TangleResumer({}, now, other.http).check(target, [2])).toBeNull();
+    const otherResumer = new TangleResumer({}, now, other.http);
+    expect(await otherResumer.check(target, [2])).toMatchObject({
+      action: "left",
+      message: "Paused by a tangle alert on T1, which is not chosen: left for you.",
+    });
+    expect(await otherResumer.check(target, [2])).toBeNull(); // same pause: not again
     const manual = fakeMoonraker([{ message: "// Pausing...", time: PAUSE_AT }]);
-    expect(await new TangleResumer({}, now, manual.http).check(target, [0, 1, 2, 3])).toBeNull();
+    expect((await new TangleResumer({}, now, manual.http).check(target, [0, 1, 2, 3]))?.message).toBe(
+      "Paused, not by a tangle alert: left for you.",
+    );
+    const early = fakeMoonraker(tangleConsole(2, 45));
+    expect((await new TangleResumer({}, now, early.http).check(target, [2]))?.message).toContain(
+      "45 s after a tangle alert on T2",
+    );
     const none = fakeMoonraker(tangleConsole());
     expect(await new TangleResumer({}, now, none.http).check(target, [])).toBeNull();
-    expect([...other.posts, ...manual.posts, ...none.posts]).toEqual([]);
+    expect([...other.posts, ...manual.posts, ...early.posts, ...none.posts]).toEqual([]);
   });
 
   it("does nothing while printing", async () => {
