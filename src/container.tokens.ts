@@ -66,6 +66,7 @@ export const DITokens = {
   powerLossResumeTask: "powerLossResumeTask",
   tangleResumeService: "tangleResumeService",
   tangleResumeTask: "tangleResumeTask",
+  defectDetectionService: "defectDetectionService",
   heartfeltClient: "heartfeltClient",
   heartfeltSyncService: "heartfeltSyncService",
   heartfeltStatusService: "heartfeltStatusService",

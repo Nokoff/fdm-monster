@@ -51,6 +51,7 @@ import { PowerLossResumeService } from "./services/farm/power-loss-resume.servic
 import { GuestAccessService } from "./services/farm/guest-access.service";
 import { PowerLossResumeTask } from "./tasks/power-loss-resume.task";
 import { TangleResumeService } from "./services/farm/tangle-resume.service";
+import { DefectDetectionService } from "./services/farm/defect-detection.service";
 import { TangleResumeTask } from "./tasks/tangle-resume.task";
 import { HeartfeltClient } from "./services/heartfelt/heartfelt.client";
 import { HeartfeltSyncService } from "./services/heartfelt/heartfelt-sync.service";
@@ -126,6 +127,7 @@ export function configureContainer() {
     [di.powerLossResumeTask]: asClass(PowerLossResumeTask).singleton(),
     [di.tangleResumeService]: asClass(TangleResumeService).singleton(),
     [di.tangleResumeTask]: asClass(TangleResumeTask).singleton(),
+    [di.defectDetectionService]: asClass(DefectDetectionService).singleton(),
     [di.heartfeltClient]: asClass(HeartfeltClient).singleton(),
     [di.heartfeltStatusService]: asClass(HeartfeltStatusService).singleton(),
     [di.heartfeltSyncService]: asClass(HeartfeltSyncService).singleton(),

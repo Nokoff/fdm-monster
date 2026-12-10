@@ -11,6 +11,7 @@ import { calculateCost } from "@/services/farm/cost-calculator";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
+import { DefectDetectionService } from "@/services/farm/defect-detection.service";
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
@@ -22,6 +23,11 @@ const settingsSchema = z.object({
 });
 const powerLossSchema = z.object({ enabled: z.boolean() });
 const tangleExtrudersSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).max(16) });
+const defectDetectionSchema = z
+  .object({ enabled: z.boolean().optional(), spaghetti: z.boolean().optional(), bedCheck: z.boolean().optional() })
+  .refine((v) => v.enabled !== undefined || v.spaghetti !== undefined || v.bedCheck !== undefined, {
+    message: "Give enabled, spaghetti or bedCheck",
+  });
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });
 const reorderSchema = z.object({ jobIds: z.array(z.number().int().positive()) });
 const money = z.number().min(0).max(1_000_000);
@@ -62,6 +68,7 @@ export class FarmController {
     private readonly liveStatusService: LiveStatusService,
     private readonly powerLossResumeService: PowerLossResumeService,
     private readonly tangleResumeService: TangleResumeService,
+    private readonly defectDetectionService: DefectDetectionService,
   ) {}
 
   // ---- live dashboard ---------------------------------------------------------------------------
@@ -115,6 +122,21 @@ export class FarmController {
     const { id } = await validateInput(req.params, idParam);
     const { extruders } = await validateInput(req.body, tangleExtrudersSchema);
     res.send(await this.tangleResumeService.setPrinterExtruders(id, extruders));
+  }
+
+  /** Live page: the Snapmaker U1's camera AI checks (spaghetti, clear bed), read from and set on each printer */
+  @GET()
+  @route("/live/ai-detection")
+  async getAiDetection(_req: Request, res: Response) {
+    res.send(await this.defectDetectionService.getStatus());
+  }
+
+  @PUT()
+  @route("/live/ai-detection/printers/:id")
+  async setAiDetection(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const change = await validateInput(req.body, defectDetectionSchema);
+    res.send(await this.defectDetectionService.setPrinter(id, change));
   }
 
   // ---- costing ----------------------------------------------------------------------------------
