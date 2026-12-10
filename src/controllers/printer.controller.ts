@@ -30,6 +30,7 @@ import { PrinterApiFactory } from "@/services/printer-api.factory";
 import { normalizeUrl } from "@/utils/normalize-url";
 import { defaultHttpProtocol } from "@/utils/url.utils";
 import { getScopedPrinter } from "@/middleware/printer-resolver";
+import { isGuestOnly, withoutPrinterCredentials } from "@/constants/guest-access.constants";
 
 @route(AppConstants.apiRoute + "/printer")
 @before([authenticate(), authorizeRoles([ROLES.OPERATOR, ROLES.ADMIN]), printerResolveMiddleware()])
@@ -53,7 +54,8 @@ export class PrinterController {
   @GET()
   @route("/")
   async list(req: Request, res: Response) {
-    res.send(await this.printerCache.listCachedPrinters(true));
+    const printers = await this.printerCache.listCachedPrinters(true);
+    res.send(isGuestOnly(req.roles) ? printers.map(withoutPrinterCredentials) : printers);
   }
 
   @POST()

@@ -44,6 +44,7 @@ import { AddHeartfeltPrintFix1796400000007 } from "@/migrations/1796400000007-Ad
 import { AddPrinterSingleColour1796400000008 } from "@/migrations/1796400000008-AddPrinterSingleColour";
 import { FarmLiveSettings } from "@/entities/farm-live-settings.entity";
 import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-AddFarmLiveSettings";
+import { AddGuestPageAccess1796400000012 } from "@/migrations/1796400000012-AddGuestPageAccess";
 import { AddTangleAutoResume1796400000010 } from "@/migrations/1796400000010-AddTangleAutoResume";
 import { AddPrinterColourRange1796400000010 } from "@/migrations/1796400000010-AddPrinterColourRange";
 import { AddHeartfeltSentTo1796400000011 } from "@/migrations/1796400000011-AddHeartfeltSentTo";
@@ -112,6 +113,7 @@ export const AppDataSource = new DataSource({
     AddTangleAutoResume1796400000010,
     AddPrinterColourRange1796400000010,
     AddHeartfeltSentTo1796400000011,
+    AddGuestPageAccess1796400000012,
   ],
   subscribers: [],
 });

@@ -4,6 +4,7 @@ import { authenticate, authorizeRoles } from "@/middleware/authenticate";
 import type { Request, Response } from "express";
 import type { ICameraStreamService } from "@/services/interfaces/camera-stream.service.interface";
 import { ROLES } from "@/constants/authorization.constants";
+import { isGuestOnly } from "@/constants/guest-access.constants";
 import { ParamId } from "@/middleware/param-converter.middleware";
 
 @route(`${AppConstants.apiRoute}/camera-stream`)
@@ -14,7 +15,14 @@ export class CameraStreamController {
   @route("/")
   async list(req: Request, res: Response) {
     const result = await this.cameraStreamService.list();
-    res.send(result.map((item) => this.cameraStreamService.toDto(item)));
+    const guest = isGuestOnly(req.roles);
+    // Proxied sources (e.g. a Bambu printer's camera) carry the printer's access code in the URL: guests get the stream through the proxy only
+    res.send(
+      result.map((item) => {
+        const dto = this.cameraStreamService.toDto(item);
+        return guest && dto.sourceType !== "url" ? { ...dto, streamURL: "" } : dto;
+      }),
+    );
   }
 
   @GET()

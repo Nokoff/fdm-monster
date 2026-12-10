@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AppConstants } from "@/server.constants";
 import { authenticate, authorizeRoles } from "@/middleware/authenticate";
 import { ROLES } from "@/constants/authorization.constants";
+import { isGuestOnly } from "@/constants/guest-access.constants";
 import { validateInput } from "@/handlers/validators";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
@@ -59,7 +60,13 @@ export class HeartfeltController {
   @route("/orders")
   async orders(req: Request, res: Response) {
     const { open } = await validateInput(req.query, listQuery);
-    res.send(await this.heartfeltSyncService.listOrders(open !== "true"));
+    const orders = await this.heartfeltSyncService.listOrders(open !== "true");
+    // Guests see what Live shows; order notes and the website's admin links stay with staff
+    res.send(
+      isGuestOnly(req.roles)
+        ? orders.map((o) => ({ ...o, notes: null, units: o.units.map((u) => ({ ...u, operationsUrl: null })) }))
+        : orders,
+    );
   }
 
   @GET()
@@ -257,19 +264,19 @@ export class HeartfeltController {
       live
         .filter((p) => !sentTo.has(p.printerId))
         .map((p) => ({
-        printerId: p.printerId,
-        name: p.name,
-        enabled: p.enabled,
-        online: p.online,
-        state: p.state,
-        remainingSeconds: p.remainingSeconds,
-        printerModel: farmById.get(p.printerId)?.printerModel ?? null,
-        bedClear: farmById.get(p.printerId)?.bedClear ?? false,
-        minColours: farmById.get(p.printerId)?.minColours ?? null,
-        maxColours: farmById.get(p.printerId)?.maxColours ?? null,
-        loaded: p.filaments,
-        currentOrder: p.order?.orderNumber ?? null,
-      })),
+          printerId: p.printerId,
+          name: p.name,
+          enabled: p.enabled,
+          online: p.online,
+          state: p.state,
+          remainingSeconds: p.remainingSeconds,
+          printerModel: farmById.get(p.printerId)?.printerModel ?? null,
+          bedClear: farmById.get(p.printerId)?.bedClear ?? false,
+          minColours: farmById.get(p.printerId)?.minColours ?? null,
+          maxColours: farmById.get(p.printerId)?.maxColours ?? null,
+          loaded: p.filaments,
+          currentOrder: p.order?.orderNumber ?? null,
+        })),
       candidates,
       palette,
     );

@@ -48,6 +48,7 @@ import { FarmCostingService } from "./services/farm/farm-costing.service";
 import { FarmOrderService } from "./services/farm/farm-order.service";
 import { LiveStatusService } from "./services/farm/live-status.service";
 import { PowerLossResumeService } from "./services/farm/power-loss-resume.service";
+import { GuestAccessService } from "./services/farm/guest-access.service";
 import { PowerLossResumeTask } from "./tasks/power-loss-resume.task";
 import { TangleResumeService } from "./services/farm/tangle-resume.service";
 import { TangleResumeTask } from "./tasks/tangle-resume.task";
@@ -121,6 +122,7 @@ export function configureContainer() {
     [di.farmOrderService]: asClass(FarmOrderService).singleton(),
     [di.liveStatusService]: asClass(LiveStatusService).singleton(),
     [di.powerLossResumeService]: asClass(PowerLossResumeService).singleton(),
+    [di.guestAccessService]: asClass(GuestAccessService).singleton(),
     [di.powerLossResumeTask]: asClass(PowerLossResumeTask).singleton(),
     [di.tangleResumeService]: asClass(TangleResumeService).singleton(),
     [di.tangleResumeTask]: asClass(TangleResumeTask).singleton(),

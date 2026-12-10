@@ -7,6 +7,12 @@ import { AuthService } from "@/services/authentication/auth.service";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { IRoleService } from "@/services/interfaces/role-service.interface";
 import type { IPermissionService } from "@/services/interfaces/permission.service.interface";
+import type { GuestAccessService } from "@/services/farm/guest-access.service";
+
+/** Farm fork: a guest passes a role or permission check on the endpoints of pages an admin opened to guests. */
+function guestAllowed(guestAccessService: GuestAccessService, req: Request) {
+  return guestAccessService.allows(req.roles, req.method, req.originalUrl.split("?")[0]);
+}
 
 export const authenticate = () =>
   inject(
@@ -41,7 +47,7 @@ export const authenticate = () =>
 
 export function permission(requiredPermission: PermissionName) {
   return inject(
-    (permissionService: IPermissionService, roleService: IRoleService) =>
+    (permissionService: IPermissionService, roleService: IRoleService, guestAccessService: GuestAccessService) =>
       async (req: Request, _res: Response, next: NextFunction) => {
         const userRoles = req.roles;
         if (!userRoles?.length) {
@@ -49,7 +55,10 @@ export function permission(requiredPermission: PermissionName) {
         }
 
         const assignedPermissions = roleService.getRolesPermissions(userRoles);
-        if (!permissionService.authorizePermission(requiredPermission, assignedPermissions)) {
+        if (
+          !permissionService.authorizePermission(requiredPermission, assignedPermissions) &&
+          !(await guestAllowed(guestAccessService, req))
+        ) {
           throw new AuthorizationError({ permissions: [requiredPermission] });
         }
 
@@ -59,10 +68,16 @@ export function permission(requiredPermission: PermissionName) {
 }
 
 export const authorizeRoles = (requiredRoles: RoleName[], subset = true) =>
-  inject((roleService: IRoleService) => async (req: Request, res: Response, next: NextFunction) => {
-    if (!req.roles?.length || !roleService.authorizeRoles(requiredRoles, req.roles, subset)) {
-      throw new AuthorizationError({ roles: requiredRoles });
-    }
+  inject(
+    (roleService: IRoleService, guestAccessService: GuestAccessService) =>
+      async (req: Request, res: Response, next: NextFunction) => {
+        if (
+          (!req.roles?.length || !roleService.authorizeRoles(requiredRoles, req.roles, subset)) &&
+          !(await guestAllowed(guestAccessService, req))
+        ) {
+          throw new AuthorizationError({ roles: requiredRoles });
+        }
 
-    next();
-  });
+        next();
+      },
+  );

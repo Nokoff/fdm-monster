@@ -13,4 +13,8 @@ export class FarmLiveSettings {
   /** Resume prints paused by a filament tangle alert on the toolheads chosen per printer (false positives) */
   @Column({ default: false })
   tangleAutoResume: boolean;
+
+  /** Guest access level per page (GuestPageAccess); null means the defaults (Live view only) */
+  @Column({ type: "simple-json", nullable: true })
+  guestPageAccess: Record<string, string> | null;
 }
