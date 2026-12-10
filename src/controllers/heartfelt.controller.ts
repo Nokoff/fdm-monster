@@ -171,7 +171,8 @@ export class HeartfeltController {
         {
           printerModel: unit.printerModel,
           filaments: unit.filaments ?? [],
-          colourCount: unit.colourCount,
+          // From the stored order too, so a unit stored without a count still gets the website's
+          colourCount: (await this.unitDto(ref))?.colourCount ?? unit.colourCount,
           unsliced: unit.printFile?.kind === "project",
         },
         live.map((p) => ({

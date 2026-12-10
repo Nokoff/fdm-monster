@@ -233,6 +233,32 @@ export function operationsUrlsFrom(payload: Record<string, any> | null | undefin
   return urls;
 }
 
+/**
+ * The website's colour count for one unit: `colour_count` on the line (or the unit), as a number or a numeric
+ * string, else the distinct hex colours of `colours[]`. Null when the website sent neither.
+ */
+export function colourCountOf(item: any, unit?: any): number | null {
+  for (const v of [item?.colour_count, unit?.colour_count]) {
+    const n = typeof v === "string" && v.trim() ? Number(v) : v;
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  const colours = Array.isArray(item?.colours) ? item.colours : [];
+  const distinct = new Set(colours.map((c: any) => String(c?.hex ?? "").toUpperCase()).filter(Boolean));
+  return distinct.size || null;
+}
+
+/** Colour counts by unit ref, read from the stored order payload (so units stored before a fix still get one) */
+export function colourCountsFrom(payload: Record<string, any> | null | undefined): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of Array.isArray(payload?.items) ? payload.items : []) {
+    for (const unit of Array.isArray(item?.units) ? item.units : []) {
+      const n = colourCountOf(item, unit);
+      if (typeof unit?.ref === "string" && n) counts.set(unit.ref, n);
+    }
+  }
+  return counts;
+}
+
 export interface LivePrintSample {
   printerId: number;
   state: string;
@@ -405,11 +431,7 @@ export class HeartfeltSyncService {
       u.lineId = String(item.line_id ?? "");
       u.sku = item.sku ?? null;
       u.itemName = item.name ?? null;
-      u.colourCount = Number.isInteger(item.colour_count)
-        ? item.colour_count
-        : Array.isArray(item.colours) && item.colours.length
-          ? new Set(item.colours.map((c: any) => String(c?.hex).toUpperCase())).size
-          : null;
+      u.colourCount = colourCountOf(item, unit);
       u.labelSeq = Number.isInteger(unit.label_seq) ? unit.label_seq : null;
       u.fileBase = String(unit.file_base ?? ref);
       const previousStage = u.stage ?? null;
@@ -1064,17 +1086,19 @@ export class HeartfeltSyncService {
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
+    const websiteColours = colourCountsFrom(o.payload);
     const units = [...o.units]
       .sort((a, b) => (a.labelSeq ?? 999) - (b.labelSeq ?? 999) || a.ref.localeCompare(b.ref))
       .map((u): HeartfeltUnitDto => {
         const { url: _url, ...printFile } = u.printFile ?? ({} as HeartfeltPrintFile);
+        const colourCount = u.colourCount ?? websiteColours.get(u.ref) ?? null;
         return {
           ref: u.ref,
           orderId: u.orderId,
           lineId: u.lineId,
           sku: u.sku,
           itemName: u.itemName,
-          colourCount: u.colourCount,
+          colourCount,
           labelSeq: u.labelSeq,
           fileBase: u.fileBase,
           stage: u.stage,
@@ -1103,7 +1127,7 @@ export class HeartfeltSyncService {
           route: routeUnit(
             {
               filaments: u.filaments,
-              colourCount: u.colourCount,
+              colourCount,
               unsliced: u.printFile?.kind === "project",
               slicedFor: u.printerModel ?? u.printFile?.printer_model ?? null,
             },
