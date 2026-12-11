@@ -92,6 +92,13 @@ export class PrinterController {
     res.send(await this.printerEventsCache.getPrinterSocketEvents(currentPrinterId));
   }
 
+  @GET()
+  @route("/:id/event-log")
+  async getPrinterEventLog(req: Request, res: Response) {
+    const { currentPrinterId } = getScopedPrinter(req);
+    res.send(this.printerEventsCache.getPrinterEventLog(currentPrinterId));
+  }
+
   @PATCH()
   @route("/:id")
   async update(req: Request, res: Response) {

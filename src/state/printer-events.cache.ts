@@ -20,8 +20,19 @@ import type { CurrentMessageDto } from "@/services/octoprint/dto/websocket/curre
 export type WsMessageWithoutEventAndPlugin = Exclude<WsMessage, "event" | "plugin">;
 export type PrinterEventsCacheDto = Record<WsMessageWithoutEventAndPlugin, any>;
 
+export type PrinterEventLogEntry = {
+  id: string;
+  timestamp: number;
+  type: "paused" | "resumed" | "started" | "completed" | "error" | "stopped" | "status";
+  title: string;
+  detail?: string;
+};
+
 export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
   private readonly logger: LoggerService;
+  private readonly eventLogs = new Map<number, PrinterEventLogEntry[]>();
+  private readonly lastObservedStates = new Map<number, string>();
+  private static readonly EVENT_LOG_LIMIT = 200;
 
   constructor(
     private readonly eventEmitter2: EventEmitter2,
@@ -42,6 +53,10 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
 
   async getPrinterSocketEvents(id: number) {
     return this.keyValueStore.get(id);
+  }
+
+  getPrinterEventLog(id: number) {
+    return [...(this.eventLogs.get(id) ?? [])].reverse();
   }
 
   async getOrCreateEvents(printerId: number) {
@@ -75,6 +90,12 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
       receivedAt: Date.now(),
     };
     await this.setKeyValue(printerId, ref);
+    this.recordImportantTransition(printerId, payload);
+    if (label === "WS_ERROR" || label === "WS_CLOSED") {
+      this.addLog(printerId, "error", "Printer connection lost", typeof payload === "string" ? payload : undefined);
+    } else if (label === "WS_OPENED") {
+      this.addLog(printerId, "status", "Printer connection restored");
+    }
   }
 
   async setEventPartial(
@@ -97,10 +118,84 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
 
     ref[label].receivedAt = Date.now();
     await this.setKeyValue(printerId, ref);
+    this.recordImportantTransition(printerId, ref[label].payload);
+  }
+
+  private recordImportantTransition(printerId: number, payload: any) {
+    const rawState = payload?.state?.text
+      ?? payload?.status?.print_stats?.state
+      ?? payload?.result?.status?.print_stats?.state
+      ?? payload?.print?.state
+      ?? payload?.print?.gcode_state
+      ?? (typeof payload?.state === "string" ? payload.state : undefined);
+    const flags = payload?.state?.flags ?? payload?.flags ?? {};
+    const paused = flags.paused === true
+      || payload?.status?.pause_resume?.is_paused === true
+      || payload?.result?.status?.pause_resume?.is_paused === true
+      || payload?.pause_resume?.is_paused === true;
+    const stateText = String(rawState ?? "").toLowerCase();
+    const normalized = paused === true || stateText.includes("pause")
+      ? "paused"
+      : flags.error === true || /error|fail/.test(stateText)
+        ? "error"
+        : flags.finishing === true || /complete|finish|done/.test(stateText)
+          ? "completed"
+          : /cancel|stopp/.test(stateText)
+            ? "stopped"
+            : flags.printing === true || /print|running/.test(stateText)
+              ? "printing"
+              : /idle|standby|ready/.test(stateText)
+                ? "idle"
+                : "";
+    if (!normalized) return;
+
+    const previous = this.lastObservedStates.get(printerId);
+    if (previous === normalized) return;
+    this.lastObservedStates.set(printerId, normalized);
+
+    let type: PrinterEventLogEntry["type"] | undefined;
+    if (normalized === "paused") type = "paused";
+    else if (normalized === "printing") type = previous === "paused" ? "resumed" : previous ? undefined : "started";
+    else if (normalized === "error") type = "error";
+    else if (normalized === "completed") type = "completed";
+    else if (normalized === "stopped") type = "stopped";
+    else if (normalized === "idle" && previous && ["printing", "paused"].includes(previous)) type = "stopped";
+    if (!type) return;
+
+    const fileName = payload?.job?.file?.path
+      ?? payload?.status?.print_stats?.filename
+      ?? payload?.result?.status?.print_stats?.filename
+      ?? payload?.print?.gcode_file
+      ?? payload?.print?.filename;
+    const message = payload?.error ?? payload?.message ?? payload?.state?.text;
+    const detail = [rawState ? `Printer state: ${rawState}` : undefined, fileName ? `File: ${fileName}` : undefined,
+      type === "error" && message ? `Details: ${message}` : undefined]
+      .filter(Boolean).join(" · ");
+    const titles: Record<PrinterEventLogEntry["type"], string> = {
+      paused: "Print paused",
+      resumed: "Print resumed",
+      started: "Print started",
+      completed: "Print completed",
+      error: "Printer error",
+      stopped: "Print stopped",
+      status: "Status changed",
+    };
+    this.addLog(printerId, type, titles[type], detail || undefined);
+  }
+
+  private addLog(printerId: number, type: PrinterEventLogEntry["type"], title: string, detail?: string) {
+    const entries = this.eventLogs.get(printerId) ?? [];
+    entries.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, timestamp: Date.now(), type, title, detail });
+    if (entries.length > PrinterEventsCache.EVENT_LOG_LIMIT) entries.splice(0, entries.length - PrinterEventsCache.EVENT_LOG_LIMIT);
+    this.eventLogs.set(printerId, entries);
   }
 
   private async handlePrintersDeleted(event: PrintersDeletedEvent) {
     await this.deleteKeysBatch(event.printerIds);
+    for (const id of event.printerIds) {
+      this.eventLogs.delete(id);
+      this.lastObservedStates.delete(id);
+    }
   }
 
   private subscribeToEvents() {

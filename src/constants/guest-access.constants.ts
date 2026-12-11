@@ -81,6 +81,7 @@ const use = (method: Method, path: string, pages: GuestPageKey[]): GuestRoute =>
 export const GUEST_ROUTES: GuestRoute[] = [
   // Printer names and states (credentials are stripped for guests)
   view("GET", "/printer", ANY_PAGE),
+  view("GET", "/printer/:id/event-log", ["live"]),
   view("GET", "/printer-tag", PRINTER_PAGES),
   view("GET", "/floor", PRINTER_PAGES),
   view("GET", "/camera-stream", ["printers", "cameras"]),
