@@ -14,6 +14,7 @@ import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FileStorageService } from "@/services/file-storage.service";
 import { NotFoundException } from "@/exceptions/runtime.exceptions";
 import { readPreviewImage } from "@/services/heartfelt/unit-thumbnail.util";
+import { HeartfeltClient } from "@/services/heartfelt/heartfelt.client";
 import { existsSync } from "node:fs";
 
 const refParam = z.object({ ref: z.string().regex(/^ORD-\d+-\d+$/, "Expected a unit reference like ORD-0040-1") });
@@ -32,6 +33,7 @@ export class HeartfeltController {
     private readonly farmDispatchService: FarmDispatchService,
     private readonly heartfeltStatusService: HeartfeltStatusService,
     private readonly fileStorageService: FileStorageService,
+    private readonly heartfeltClient: HeartfeltClient,
   ) {}
 
   @GET()
@@ -149,14 +151,17 @@ export class HeartfeltController {
   async thumbnail(req: Request, res: Response) {
     const { ref } = await validateInput(req.params, refParam);
     const unit = await this.heartfeltSyncService.getUnit(ref);
-    if (!unit.fileStorageId) throw new NotFoundException(`${ref} has no downloaded print file yet`);
-    let image = readPreviewImage(this.fileStorageService.getFilePath(unit.fileStorageId));
-    if (!image) {
-      // Plain G-code is not a zip: use the thumbnail saved when the file was downloaded
-      const body = await this.fileStorageService.getThumbnail(unit.fileStorageId, 0);
-      if (body) image = { contentType: body[0] === 0xff ? "image/jpeg" : "image/png", body };
+    if (unit.removed || unit.order?.status !== "paid") throw new NotFoundException(`No model preview for ${ref}`);
+    let image: { contentType: string; body: Buffer } | null = null;
+    if (unit.fileStorageId && this.heartfeltSyncService.fileState(unit) === "ready") {
+      image = readPreviewImage(this.fileStorageService.getFilePath(unit.fileStorageId));
+      if (!image) {
+        const body = await this.fileStorageService.getThumbnail(unit.fileStorageId, 0);
+        if (body) image = { contentType: body[0] === 0xff ? "image/jpeg" : "image/png", body };
+      }
     }
-    if (!image) throw new NotFoundException(`The print file of ${ref} has no picture`);
+    image ??= await this.heartfeltClient.unitPreview(ref);
+    if (!image) throw new NotFoundException(`No model preview for ${ref}`);
     res.type(image.contentType).send(image.body);
   }
 

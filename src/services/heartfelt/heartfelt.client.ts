@@ -108,6 +108,27 @@ export class HeartfeltClient {
     return list.filter((p: any) => p && typeof p.name === "string" && typeof p.hex === "string");
   }
 
+  async unitPreview(ref: string): Promise<{ contentType: string; body: Buffer } | null> {
+    const cfg = this.config();
+    if (!cfg) return null;
+    const res = await fetch(`${cfg.baseUrl}/api/print-farm/previews/${encodeURIComponent(ref)}`, {
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        Accept: "image/jpeg, image/png, image/webp",
+        "X-Farm-API-Version": "1",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!res.ok || !["image/jpeg", "image/png", "image/webp"].includes(contentType)) {
+      await res.body?.cancel();
+      return null;
+    }
+    const body = Buffer.from(await res.arrayBuffer());
+    return body.length ? { contentType, body } : null;
+  }
+
   /** Sends print status events. Throws HeartfeltHttpError for a non-2xx reply (the whole batch failed). */
   async sendStatus(events: HeartfeltStatusEventBody[]): Promise<HeartfeltStatusResult[]> {
     const body = await this.request(`/api/print-farm/status`, { method: "POST", body: JSON.stringify({ events }) });

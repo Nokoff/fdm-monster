@@ -393,6 +393,10 @@ describe("Heartfelt website orders", () => {
         return res.end(file);
       }
       if (req.headers.authorization !== "Bearer test-key") return json(401, { error: "unauthorized" });
+      if (url.pathname === "/api/print-farm/previews/ORD-0040-2") {
+        res.writeHead(200, { "Content-Type": "image/jpeg" });
+        return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      }
       if (url.pathname === "/api/print-farm/orders") {
         const list = url.searchParams.get("status") === "cancelled" ? cancelled : orders;
         return json(200, { orders: list, at: "2026-12-05T16:50:00+02:00" });
@@ -509,7 +513,10 @@ describe("Heartfelt website orders", () => {
     const picture = await request.get(`${api}/units/ORD-0040-1/thumbnail`).expect(200);
     expect(picture.headers["content-type"]).toContain("image/png");
     expect(picture.body.length).toBe(160 * 32);
-    await request.get(`${api}/units/ORD-0040-2/thumbnail`).expect(404);
+    const designPreview = await request.get(`${api}/units/ORD-0040-2/thumbnail`).expect(200);
+    expect(designPreview.headers["content-type"]).toContain("image/jpeg");
+    expect(designPreview.body).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    await request.get(`${api}/units/ORD-0040-99/thumbnail`).expect(404);
 
     const status = (await request.get(`${api}/status`).expect(200)).body;
     expect(status).toMatchObject({
