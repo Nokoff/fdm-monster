@@ -77,6 +77,27 @@ export interface MoonrakerFileMeta {
   layer_count?: number;
 }
 
+/**
+ * Snapmaker U1 feeder faults that pause a print, as the printer words them in print_stats.message, e.g.
+ * "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!". Matched faults are shown in plain
+ * words and count as a printer error (needs someone), not a plain pause.
+ */
+const KLIPPER_FAULTS: { re: RegExp; text: string }[] = [
+  {
+    re: /extruder\[(\d+)\].*error:\s*wheel_speed/i,
+    text: "The feeder detects an abnormal encoder wheel speed during filament loading.",
+  },
+];
+
+/** A Klipper pause message in plain words when it is a known fault (prefixed with the toolhead, e.g. "T3: "), else as is */
+export function describeKlipperMessage(message: string): { text: string; fault: boolean } {
+  for (const f of KLIPPER_FAULTS) {
+    const match = f.re.exec(message);
+    if (match) return { text: match[1] !== undefined ? `T${match[1]}: ${f.text}` : f.text, fault: true };
+  }
+  return { text: message, fault: false };
+}
+
 /** Moonraker / Klipper (incl. Snapmaker U1 with its print_task_config object). */
 export function mapMoonrakerStatus(status: Record<string, any>, meta?: MoonrakerFileMeta | null): LiveJob {
   const ps = status.print_stats ?? {};
@@ -134,14 +155,18 @@ export function mapMoonrakerStatus(status: Record<string, any>, meta?: Moonraker
     });
   }
 
+  // Klipper's own error state ends the print (reported as failed); a pause, including a runout, can be resumed.
+  // A known feeder fault in the pause message is a printer error: it waits for someone at the printer.
+  const pauseMessage = state === "paused" && ps.message ? describeKlipperMessage(String(ps.message)) : null;
+
   return {
     state,
     stateText: ps.message || null,
     fileName: active || state === "complete" ? ps.filename || null : null,
     progress,
-    // Klipper's own error state ends the print (reported as failed); a pause, including a runout, can be resumed
-    printerState: state === "printing" ? "printing" : state === "paused" ? "paused" : null,
-    stateMessage: state === "paused" ? ps.message || null : null,
+    printerState:
+      state === "printing" ? "printing" : state === "paused" ? (pauseMessage?.fault ? "error" : "paused") : null,
+    stateMessage: pauseMessage?.text ?? null,
     elapsedSeconds: elapsed,
     remainingSeconds: remaining,
     layer: ps.info?.current_layer ?? null,

@@ -237,6 +237,19 @@ describe("live status mapping", () => {
       print_stats: { ...u1Status.print_stats, state: "paused", message: "Filament runout on T1" },
     });
     expect(paused).toMatchObject({ printerState: "paused", stateMessage: "Filament runout on T1" });
+    // A U1 feeder fault is worded plainly and counts as a printer error
+    const feeder = mapMoonrakerStatus({
+      ...u1Status,
+      print_stats: {
+        ...u1Status.print_stats,
+        state: "paused",
+        message: "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!",
+      },
+    });
+    expect(feeder).toMatchObject({
+      printerState: "error",
+      stateMessage: "T3: The feeder detects an abnormal encoder wheel speed during filament loading.",
+    });
     expect(mapMoonrakerStatus(u1Status)).toMatchObject({ printerState: "printing", stateMessage: null });
     expect(mapMoonrakerStatus({ print_stats: { state: "error", message: "MCU shutdown" } }).printerState).toBeNull();
   });
