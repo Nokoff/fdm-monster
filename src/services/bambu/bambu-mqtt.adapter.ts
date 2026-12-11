@@ -303,11 +303,11 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       throw new Error("Serial number not set");
     }
 
-    const reportTopic = `device/${this.serial}/report`;
+    const requestTopic = `device/${this.serial}/request`;
     const message = JSON.stringify(payload);
 
     return new Promise<void>((resolve, reject) => {
-      this.mqttClient!.publish(reportTopic, message, { qos: 0 }, (err) => {
+      this.mqttClient!.publish(requestTopic, message, { qos: 0 }, (err) => {
         if (err) {
           this.logger.error("Failed to send command:", err);
           reject(err);
