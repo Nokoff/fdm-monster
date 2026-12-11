@@ -106,14 +106,14 @@ export class FarmController {
   @GET()
   @route("/live/tangle-resume")
   async getTangleResume(_req: Request, res: Response) {
-    res.send(await this.tangleResumeService.getStatus());
+    res.send(await this.tangleResumeService.getStatus("tangle"));
   }
 
   @PUT()
   @route("/live/tangle-resume")
   async setTangleResume(req: Request, res: Response) {
     const { enabled } = await validateInput(req.body, powerLossSchema);
-    res.send(await this.tangleResumeService.setEnabled(enabled));
+    res.send(await this.tangleResumeService.setEnabled("tangle", enabled));
   }
 
   @PUT()
@@ -121,7 +121,29 @@ export class FarmController {
   async setTanglePrinter(req: Request, res: Response) {
     const { id } = await validateInput(req.params, idParam);
     const { extruders } = await validateInput(req.body, tangleExtrudersSchema);
-    res.send(await this.tangleResumeService.setPrinterExtruders(id, extruders));
+    res.send(await this.tangleResumeService.setPrinterExtruders("tangle", id, extruders));
+  }
+
+  /** Live page switch: resume prints paused by the U1 feeder's false wheel_speed fault on chosen toolheads */
+  @GET()
+  @route("/live/feeder-resume")
+  async getFeederResume(_req: Request, res: Response) {
+    res.send(await this.tangleResumeService.getStatus("feeder"));
+  }
+
+  @PUT()
+  @route("/live/feeder-resume")
+  async setFeederResume(req: Request, res: Response) {
+    const { enabled } = await validateInput(req.body, powerLossSchema);
+    res.send(await this.tangleResumeService.setEnabled("feeder", enabled));
+  }
+
+  @PUT()
+  @route("/live/feeder-resume/printers/:id")
+  async setFeederPrinter(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const { extruders } = await validateInput(req.body, tangleExtrudersSchema);
+    res.send(await this.tangleResumeService.setPrinterExtruders("feeder", id, extruders));
   }
 
   /** Live page: the Snapmaker U1's camera AI checks (spaghetti, clear bed), read from and set on each printer */

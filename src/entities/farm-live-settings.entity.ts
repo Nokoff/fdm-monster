@@ -14,6 +14,10 @@ export class FarmLiveSettings {
   @Column({ default: false })
   tangleAutoResume: boolean;
 
+  /** Resume prints paused by the U1 feeder's wheel_speed fault on the toolheads chosen per printer (false positives) */
+  @Column({ default: false })
+  feederAutoResume: boolean;
+
   /** Guest access level per page (GuestPageAccess); null means the defaults (Live view only) */
   @Column({ type: "simple-json", nullable: true })
   guestPageAccess: Record<string, string> | null;

@@ -39,6 +39,10 @@ export class PrinterFarmState {
   @Column({ type: "varchar", nullable: true })
   tangleResumeExtruders: string | null;
 
+  /** Toolhead indexes (extruder[N]) whose feeder wheel_speed faults are auto-resumed, comma separated, e.g. "3" */
+  @Column({ type: "varchar", nullable: true })
+  feederResumeExtruders: string | null;
+
   @Column({ type: "datetime", nullable: true })
   bedStateChangedAt: Date | null;
 

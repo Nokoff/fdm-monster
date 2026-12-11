@@ -7,23 +7,36 @@ import { MoonrakerType } from "@/services/printer-api.interface";
 import { NotFoundException } from "@/exceptions/runtime.exceptions";
 import { PrinterFarmState } from "@/entities/printer-farm-state.entity";
 import { PowerLossResumeService } from "./power-loss-resume.service";
-import { type TangleEvent, TangleResumer } from "./tangle-resume";
+import { type AlertKind, type ResumeChoice, type TangleEvent, TangleResumer } from "./tangle-resume";
 
 export interface TanglePrinterSetting {
   printerId: number;
   name: string;
-  /** Toolhead indexes (extruder[N]) whose tangle alerts are auto-resumed */
+  /** Toolhead indexes (extruder[N]) whose alerts of this kind are auto-resumed */
   extruders: number[];
 }
 
 export interface TangleResumeStatus {
   enabled: boolean;
   printers: TanglePrinterSetting[];
-  /** Most recent actions, newest first */
+  /** Most recent actions, newest first (both kinds of alert) */
   events: TangleEvent[];
 }
 
 const MAX_EVENTS = 20;
+
+/** Where each kind of alert keeps its switch (farm-wide) and its toolheads (per printer) */
+const KINDS: Record<
+  AlertKind,
+  {
+    switch: "tangleAutoResume" | "feederAutoResume";
+    heads: "tangleResumeExtruders" | "feederResumeExtruders";
+    name: string;
+  }
+> = {
+  tangle: { switch: "tangleAutoResume", heads: "tangleResumeExtruders", name: "tangle alerts" },
+  feeder: { switch: "feederAutoResume", heads: "feederResumeExtruders", name: "feeder wheel speed faults" },
+};
 
 export function parseExtruders(value: string | null | undefined): number[] {
   return [
@@ -37,7 +50,10 @@ export function parseExtruders(value: string | null | undefined): number[] {
   ].sort((a, b) => a - b);
 }
 
-/** Farm fork: the Live page's "auto-resume false tangle alerts" switch, per-printer toolheads, and its watcher. */
+/**
+ * Farm fork: the Live page's "auto-resume false alerts" switches, per-printer toolheads, and their watcher. Tangle
+ * alerts and the U1 feeder's wheel_speed fault each have their own switch and toolheads.
+ */
 export class TangleResumeService {
   private readonly logger: LoggerService;
   private readonly stateRepository: Repository<PrinterFarmState>;
@@ -55,28 +71,31 @@ export class TangleResumeService {
     this.stateRepository = typeormService.getDataSource().getRepository(PrinterFarmState);
   }
 
-  async getStatus(): Promise<TangleResumeStatus> {
+  async getStatus(kind: AlertKind = "tangle"): Promise<TangleResumeStatus> {
+    const k = KINDS[kind];
     const settings = await this.powerLossResumeService.getSettings();
     const printers = (await this.printerCache.listCachedPrinters(true)).filter((p) => p.printerType === MoonrakerType);
     const states = new Map((await this.stateRepository.find()).map((s) => [s.printerId, s]));
     return {
-      enabled: settings.tangleAutoResume,
+      enabled: settings[k.switch],
       printers: printers.map((p) => ({
         printerId: p.id,
         name: p.name,
-        extruders: parseExtruders(states.get(p.id)?.tangleResumeExtruders),
+        extruders: parseExtruders(states.get(p.id)?.[k.heads]),
       })),
       events: [...this.events],
     };
   }
 
-  async setEnabled(enabled: boolean): Promise<TangleResumeStatus> {
-    await this.powerLossResumeService.updateSettings({ tangleAutoResume: enabled });
-    this.logger.log(`Auto-resume of tangle alerts switched ${enabled ? "on" : "off"}`);
-    return this.getStatus();
+  async setEnabled(kind: AlertKind, enabled: boolean): Promise<TangleResumeStatus> {
+    const k = KINDS[kind];
+    await this.powerLossResumeService.updateSettings({ [k.switch]: enabled });
+    this.logger.log(`Auto-resume of ${k.name} switched ${enabled ? "on" : "off"}`);
+    return this.getStatus(kind);
   }
 
-  async setPrinterExtruders(printerId: number, extruders: number[]): Promise<TangleResumeStatus> {
+  async setPrinterExtruders(kind: AlertKind, printerId: number, extruders: number[]): Promise<TangleResumeStatus> {
+    const k = KINDS[kind];
     const printer = (await this.printerCache.listCachedPrinters(true)).find((p) => p.id === printerId);
     if (!printer || printer.printerType !== MoonrakerType) {
       throw new NotFoundException(`Moonraker printer ${printerId} not found`);
@@ -84,33 +103,40 @@ export class TangleResumeService {
     let state = await this.stateRepository.findOneBy({ printerId });
     if (!state) state = this.stateRepository.create({ printerId, bedClear: false, autoDispatch: false });
     const list = parseExtruders(extruders.join(","));
-    state.tangleResumeExtruders = list.length ? list.join(",") : null;
+    state[k.heads] = list.length ? list.join(",") : null;
     await this.stateRepository.save(state);
     this.logger.log(
-      `${printer.name}: tangle alerts auto-resumed on ${list.length ? list.map((n) => `T${n}`).join(", ") : "no toolheads"}`,
+      `${printer.name}: ${k.name} auto-resumed on ${list.length ? list.map((n) => `T${n}`).join(", ") : "no toolheads"}`,
     );
-    return this.getStatus();
+    return this.getStatus(kind);
   }
 
   /** Called by the periodic task: checks every enabled Moonraker printer with chosen toolheads. */
   async checkAll(): Promise<TangleEvent[]> {
-    if (!(await this.powerLossResumeService.getSettings()).tangleAutoResume) return [];
-    const states = (await this.stateRepository.find()).filter((s) => s.tangleResumeExtruders);
-    if (!states.length) return [];
+    const settings = await this.powerLossResumeService.getSettings();
+    const on = (Object.keys(KINDS) as AlertKind[]).filter((kind) => settings[KINDS[kind].switch]);
+    if (!on.length) return [];
+    const choices = (await this.stateRepository.find()).map((state) => {
+      const choice: ResumeChoice = {};
+      for (const kind of on) choice[kind] = parseExtruders(state[KINDS[kind].heads]);
+      return { printerId: state.printerId, choice };
+    });
+    const withHeads = choices.filter((c) => Object.values(c.choice).some((list) => list?.length));
+    if (!withHeads.length) return [];
     const printers = new Map(
       (await this.printerCache.listCachedPrinters(true))
         .filter((p) => p.enabled && p.printerType === MoonrakerType)
         .map((p) => [p.id, p]),
     );
     const done: TangleEvent[] = [];
-    for (const state of states) {
-      const printer = printers.get(state.printerId);
+    for (const { printerId, choice } of withHeads) {
+      const printer = printers.get(printerId);
       if (!printer) continue;
       try {
         const login = await this.printerCache.getLoginDtoAsync(printer.id);
         const event = await this.resumer.check(
           { printerId: printer.id, name: printer.name, printerURL: login.printerURL, apiKey: login.apiKey },
-          parseExtruders(state.tangleResumeExtruders),
+          choice,
         );
         this.lastError.delete(printer.id);
         if (event) {
@@ -120,7 +146,7 @@ export class TangleResumeService {
       } catch (e) {
         const message = (e as Error).message;
         if (this.lastError.get(printer.id) !== message) {
-          this.logger.debug(`Tangle check for ${printer.name} failed: ${message}`);
+          this.logger.debug(`Auto-resume check for ${printer.name} failed: ${message}`);
           this.lastError.set(printer.id, message);
         }
       }

@@ -46,15 +46,20 @@ const RESUMING_RE = /\/\/ Resuming\.\.\./;
  * and the U1 feeder's "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!" (an abnormal
  * encoder wheel speed while loading filament). `label` is how the reason reads in the events.
  */
-const ALERT_PATTERNS: { re: RegExp; label: string }[] = [
-  { re: /filament_entangle_detect\].*extruder\[(\d+)\].*tangled/i, label: "tangle alert" },
-  { re: /extruder\[(\d+)\].*error:\s*wheel_speed/i, label: "feeder wheel speed alert" },
+export type AlertKind = "tangle" | "feeder";
+
+/** The toolheads (extruder indexes) chosen to be resumed, per kind of alert; each kind has its own switch */
+export type ResumeChoice = Partial<Record<AlertKind, number[]>>;
+
+const ALERT_PATTERNS: { kind: AlertKind; re: RegExp; label: string }[] = [
+  { kind: "tangle", re: /filament_entangle_detect\].*extruder\[(\d+)\].*tangled/i, label: "tangle alert" },
+  { kind: "feeder", re: /extruder\[(\d+)\].*error:\s*wheel_speed/i, label: "feeder wheel speed alert" },
 ];
 
-function matchAlert(message: string): { extruder: number; label: string } | null {
+function matchAlert(message: string): { kind: AlertKind; extruder: number; label: string } | null {
   for (const p of ALERT_PATTERNS) {
     const match = p.re.exec(message);
-    if (match) return { extruder: Number(match[1]), label: p.label };
+    if (match) return { kind: p.kind, extruder: Number(match[1]), label: p.label };
   }
   return null;
 }
@@ -74,7 +79,8 @@ interface GcodeLine {
 
 export interface TangleAlert {
   extruder: number;
-  /** What kind of alert it was, e.g. "tangle alert" */
+  kind: AlertKind;
+  /** What the alert is called in the events, e.g. "tangle alert" */
   label: string;
   /** Seconds between the alert and the pause */
   secondsBefore: number;
@@ -86,7 +92,8 @@ export interface PauseInfo {
   resumedAfter: boolean;
   /** Extruder index of the alert that caused the pause, if any */
   extruder: number | null;
-  /** The kind of alert that caused the pause, e.g. "tangle alert" */
+  /** The kind of alert that caused the pause, and what it is called in the events (e.g. "tangle alert") */
+  kind: AlertKind | null;
   label: string | null;
   cause: string | null;
   /** The latest alert before the pause (up to 2 minutes back), even one too early to have caused it */
@@ -124,6 +131,7 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
     time: pause.time,
     resumedAfter,
     extruder: caused?.extruder ?? null,
+    kind: caused?.kind ?? null,
     label: caused?.label ?? null,
     cause: caused?.message ?? null,
     alert,
@@ -131,9 +139,9 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
 }
 
 /** Why a pause on a printer with chosen toolheads was not resumed */
-export function leftAloneReason(pause: PauseInfo, extruders: number[]): string {
+export function leftAloneReason(pause: PauseInfo, choice: ResumeChoice): string {
   const a = pause.alert;
-  if (a && extruders.includes(a.extruder) && pause.extruder === null) {
+  if (a && choice[a.kind]?.includes(a.extruder) && pause.extruder === null) {
     return `Paused ${a.secondsBefore.toFixed(0)} s after a ${a.label} on T${a.extruder}, too long after to be sure it caused the pause: left for you.`;
   }
   if (pause.extruder !== null) {
@@ -156,9 +164,12 @@ export class TangleResumer {
     this.opts = { ...DEFAULTS, ...options };
   }
 
-  /** Checks one printer; `extruders` are the toolhead indexes whose tangle alerts may be resumed. */
-  async check(target: MoonrakerTarget, extruders: number[]): Promise<TangleEvent | null> {
-    if (!extruders.length) return null;
+  /**
+   * Checks one printer; `choice` holds, per kind of alert, the toolhead indexes whose alerts may be resumed. A kind
+   * that is switched off is left out, so its pauses are left for a person.
+   */
+  async check(target: MoonrakerTarget, choice: ResumeChoice): Promise<TangleEvent | null> {
+    if (!Object.values(choice).some((list) => list?.length)) return null;
     const id = target.printerId;
     const status = (await this.getJson(target, "/printer/objects/query?print_stats=state&virtual_sdcard=progress"))
       ?.status;
@@ -168,10 +179,10 @@ export class TangleResumer {
       (await this.getJson(target, `/server/gcode_store?count=${this.opts.consoleLines}`))?.gcode_store ?? [];
     const pause = lastPause(store);
     if (!pause || pause.resumedAfter || pause.time === this.lastHandledPause.get(id)) return null;
-    if (pause.extruder === null || !extruders.includes(pause.extruder)) {
+    if (pause.extruder === null || !pause.kind || !choice[pause.kind]?.includes(pause.extruder)) {
       // Another reason, or a toolhead not chosen: leave it alone, and say so once
       this.lastHandledPause.set(id, pause.time);
-      return this.event(target, "left", leftAloneReason(pause, extruders));
+      return this.event(target, "left", leftAloneReason(pause, choice));
     }
 
     const now = this.now();
