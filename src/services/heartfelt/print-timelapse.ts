@@ -12,16 +12,20 @@ interface MoonrakerVideo {
 export function matchTimelapse(files: MoonrakerVideo[], printFile: string, finishedAt: Date, now = Date.now()) {
   const stem = basename(printFile).replace(/(?:\.gcode)?\.3mf$|\.gcode$/i, "");
   if (!stem) return undefined;
-  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // The U1 can keep only the production label before the first period in the sliced filename.
+  const label = /^((?:FIGURINE[ _-]+)?\d+\s*-\s*\d+)\.(?=\s|$)/i.exec(stem)?.[1];
   const name = new RegExp(
-    `^(?:timelapse_)?${escaped}(?:\\.gcode(?:\\.3mf)?|\\.3mf)?(?:[_-]\\d{8}[_-](?:\\d{4}|\\d{6}))?\\.mp4$`,
+    `^(?:timelapse_)?${escape(stem)}(?:\\.gcode(?:\\.3mf)?|\\.3mf)?(?:[_-]\\d{8}(?:[_-](?:\\d{4}|\\d{6})|\\d{6}))?\\.mp4$`,
   );
+  const snapmakerName = label && new RegExp(`^${escape(label)}_\\d{14}\\.mp4$`);
   const candidates = files.filter((entry) => {
     if (!entry) return false;
     const { path, modified, size } = entry;
     const savedAt = modified * 1000;
     return typeof path === "string" && path.split("/").every((part) => part && part !== "." && part !== "..") &&
-      name.test(basename(path)) && Number.isInteger(size) && size > 0 && size <= TIMELAPSE_MAX_BYTES &&
+      (name.test(basename(path)) || snapmakerName?.test(basename(path))) &&
+      Number.isInteger(size) && size > 0 && size <= TIMELAPSE_MAX_BYTES &&
       savedAt >= finishedAt.getTime() - 60_000 && savedAt <= finishedAt.getTime() + TIMELAPSE_RETRY_MS;
   });
   const [video] = candidates;
