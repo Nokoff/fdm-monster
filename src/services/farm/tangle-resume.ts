@@ -41,7 +41,23 @@ const DEFAULTS: TangleResumeOptions = {
 
 const PAUSING_RE = /\/\/ Pausing\.\.\./;
 const RESUMING_RE = /\/\/ Resuming\.\.\./;
-const TANGLE_RE = /filament_entangle_detect\].*extruder\[(\d+)\].*tangled/i;
+/**
+ * Console messages that pause a print and that an operator can mark as false on a toolhead: a filament tangle alert,
+ * and the U1 feeder's "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!" (an abnormal
+ * encoder wheel speed while loading filament). `label` is how the reason reads in the events.
+ */
+const ALERT_PATTERNS: { re: RegExp; label: string }[] = [
+  { re: /filament_entangle_detect\].*extruder\[(\d+)\].*tangled/i, label: "tangle alert" },
+  { re: /extruder\[(\d+)\].*error:\s*wheel_speed/i, label: "feeder wheel speed alert" },
+];
+
+function matchAlert(message: string): { extruder: number; label: string } | null {
+  for (const p of ALERT_PATTERNS) {
+    const match = p.re.exec(message);
+    if (match) return { extruder: Number(match[1]), label: p.label };
+  }
+  return null;
+}
 /**
  * The alert is logged before the pause it causes, but the U1 finishes its queued moves first: seen 5.4 s
  * apart on 2026-12-10. Measured in seconds, not console lines, since a temperature line is logged every second.
@@ -58,6 +74,8 @@ interface GcodeLine {
 
 export interface TangleAlert {
   extruder: number;
+  /** What kind of alert it was, e.g. "tangle alert" */
+  label: string;
   /** Seconds between the alert and the pause */
   secondsBefore: number;
   message: string;
@@ -66,10 +84,12 @@ export interface TangleAlert {
 export interface PauseInfo {
   time: number;
   resumedAfter: boolean;
-  /** Extruder index of the tangle alert that caused the pause, if any */
+  /** Extruder index of the alert that caused the pause, if any */
   extruder: number | null;
+  /** The kind of alert that caused the pause, e.g. "tangle alert" */
+  label: string | null;
   cause: string | null;
-  /** The latest tangle alert before the pause (up to 2 minutes back), even one too early to have caused it */
+  /** The latest alert before the pause (up to 2 minutes back), even one too early to have caused it */
   alert: TangleAlert | null;
 }
 
@@ -93,9 +113,9 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
     if (secondsBefore > NEAR_WINDOW_S) break;
     // An alert before an earlier pause or resume belongs to that one
     if (PAUSING_RE.test(g.message) || RESUMING_RE.test(g.message)) break;
-    const match = TANGLE_RE.exec(g.message);
+    const match = matchAlert(g.message);
     if (match) {
-      alert = { extruder: Number(match[1]), secondsBefore, message: g.message.replace(/^\/\/\s*/, "").trim() };
+      alert = { ...match, secondsBefore, message: g.message.replace(/^\/\/\s*/, "").trim() };
       break;
     }
   }
@@ -104,6 +124,7 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
     time: pause.time,
     resumedAfter,
     extruder: caused?.extruder ?? null,
+    label: caused?.label ?? null,
     cause: caused?.message ?? null,
     alert,
   };
@@ -113,12 +134,12 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
 export function leftAloneReason(pause: PauseInfo, extruders: number[]): string {
   const a = pause.alert;
   if (a && extruders.includes(a.extruder) && pause.extruder === null) {
-    return `Paused ${a.secondsBefore.toFixed(0)} s after a tangle alert on T${a.extruder}, too long after to be sure it caused the pause: left for you.`;
+    return `Paused ${a.secondsBefore.toFixed(0)} s after a ${a.label} on T${a.extruder}, too long after to be sure it caused the pause: left for you.`;
   }
   if (pause.extruder !== null) {
-    return `Paused by a tangle alert on T${pause.extruder}, which is not chosen: left for you.`;
+    return `Paused by a ${pause.label} on T${pause.extruder}, which is not chosen: left for you.`;
   }
-  return "Paused, not by a tangle alert: left for you.";
+  return "Paused, not by a tangle alert or feeder fault: left for you.";
 }
 
 export class TangleResumer {
@@ -166,7 +187,7 @@ export class TangleResumer {
       return this.event(
         target,
         "gave-up",
-        `${recent.length} tangle resumes in the last hour: not resuming any more. Check toolhead T${pause.extruder} for a real tangle.`,
+        `${recent.length} tangle resumes in the last hour: not resuming any more. Check toolhead T${pause.extruder} for a real tangle or feeder fault.`,
       );
     }
 

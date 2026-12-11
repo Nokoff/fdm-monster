@@ -111,6 +111,23 @@ describe("TangleResumer", () => {
     expect(posts).toHaveLength(1);
   });
 
+  it("resumes a pause caused by the feeder wheel speed fault on a chosen toolhead", async () => {
+    const store = [
+      { message: "// extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!", time: PAUSE_AT - 2 },
+      { message: "// Pausing...", time: PAUSE_AT },
+    ];
+    expect(lastPause(store)).toMatchObject({ extruder: 3, label: "feeder wheel speed alert" });
+    const { posts, http } = fakeMoonraker(store);
+    clock += 11_000;
+    expect(await new TangleResumer({}, now, http).check(target, [3])).toMatchObject({ action: "resume" });
+    expect(posts).toEqual(["/printer/print/resume"]);
+    const notChosen = fakeMoonraker(store);
+    expect((await new TangleResumer({}, now, notChosen.http).check(target, [2]))?.message).toBe(
+      "Paused by a feeder wheel speed alert on T3, which is not chosen: left for you.",
+    );
+    expect(notChosen.posts).toEqual([]);
+  });
+
   it("leaves a tangle on a toolhead that was not chosen, and other pauses, alone, saying so once", async () => {
     const other = fakeMoonraker(tangleConsole(1));
     clock += 60_000;
@@ -122,7 +139,7 @@ describe("TangleResumer", () => {
     expect(await otherResumer.check(target, [2])).toBeNull(); // same pause: not again
     const manual = fakeMoonraker([{ message: "// Pausing...", time: PAUSE_AT }]);
     expect((await new TangleResumer({}, now, manual.http).check(target, [0, 1, 2, 3]))?.message).toBe(
-      "Paused, not by a tangle alert: left for you.",
+      "Paused, not by a tangle alert or feeder fault: left for you.",
     );
     const early = fakeMoonraker(tangleConsole(2, 45));
     expect((await new TangleResumer({}, now, early.http).check(target, [2]))?.message).toContain(
