@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { In, IsNull, Not, type Repository } from "typeorm";
+import { In, IsNull, MoreThan, Not, type Repository } from "typeorm";
 import type { SentBacklog } from "@/services/heartfelt/printer-suggestion";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
@@ -41,6 +41,8 @@ import {
   type UnitWebsiteStatus,
 } from "./heartfelt-status.service";
 import { PrinterCache } from "@/state/printer.cache";
+import { MoonrakerType } from "@/services/printer-api.interface";
+import { openMoonrakerTimelapse, TIMELAPSE_RETRY_MS } from "./print-timelapse";
 
 /** Stages whose approved print file the farm fetches (spec: ready_for_print and later, while still printable) */
 export const DOWNLOAD_STAGES = ["ready_for_print", "printing"];
@@ -285,6 +287,8 @@ export class HeartfeltSyncService {
   private readonly farmStateRepository: Repository<PrinterFarmState>;
   private polling: Promise<PollResult> | null = null;
   downloadsPerPoll = 2;
+  private publishingTimelapses = false;
+  private readonly publishedTimelapses = new Map<string, number>();
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -1050,6 +1054,36 @@ export class HeartfeltSyncService {
     }
     if (changed.length) this.logger.log(`Print status changed for ${changed.join(", ")}`);
     return changed;
+  }
+
+  async publishRecentTimelapses(): Promise<void> {
+    if (this.publishingTimelapses) return;
+    this.publishingTimelapses = true;
+    const cutoff = Date.now() - TIMELAPSE_RETRY_MS;
+    try {
+      for (const [key, at] of this.publishedTimelapses) {
+        if (at <= cutoff) this.publishedTimelapses.delete(key);
+      }
+      const units = await this.unitRepository.findBy({ printStatus: "printed", printedAt: MoreThan(new Date(cutoff)) });
+      for (const { ref, printedAt, printerId, printedFileName } of units) {
+        if (!printedAt || !printerId || !printedFileName) continue;
+        const key = `${ref}:${printedAt.getTime()}`;
+        if (this.publishedTimelapses.has(key)) continue;
+        try {
+          const printer = await this.printerCache.getCachedPrinterOrThrowAsync(printerId);
+          if (printer.printerType !== MoonrakerType) continue;
+          const login = await this.printerCache.getLoginDtoAsync(printerId);
+          const video = await openMoonrakerTimelapse(login.printerURL, login.apiKey, printedFileName, printedAt);
+          if (!video) continue;
+          await this.heartfeltClient.publishTimelapse(ref, printedAt, video);
+          this.publishedTimelapses.set(key, printedAt.getTime());
+        } catch {
+          this.logger.warn(`Could not transfer the print timelapse for ${ref}`);
+        }
+      }
+    } finally {
+      this.publishingTimelapses = false;
+    }
   }
 
   async listOrders(includeDone = true): Promise<HeartfeltOrderDto[]> {

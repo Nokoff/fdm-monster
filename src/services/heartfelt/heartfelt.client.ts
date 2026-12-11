@@ -129,6 +129,37 @@ export class HeartfeltClient {
     return body.length ? { contentType, body } : null;
   }
 
+  async publishTimelapse(ref: string, finishedAt: Date, video: { body: ReadableStream<Uint8Array>; size: number }) {
+    try {
+      const target = await this.request(`/api/print-farm/timelapses/${encodeURIComponent(ref)}`, {
+        method: "POST",
+        body: JSON.stringify({ finished_at: finishedAt.toISOString(), size: video.size }),
+      });
+      if (target?.exists === true) return;
+      const url = new URL(target?.upload_url);
+      if (url.protocol !== "https:" || url.hostname !== "storage.googleapis.com") {
+        throw new Error("Unexpected timelapse storage URL");
+      }
+      const options: RequestInit & { duplex: "half" } = {
+        method: "PUT",
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": String(video.size),
+          "x-goog-if-generation-match": "0",
+        },
+        body: video.body,
+        duplex: "half",
+        redirect: "error",
+        signal: AbortSignal.timeout(170_000),
+      };
+      const response = await fetch(url, options);
+      await response.body?.cancel();
+      if (!response.ok) throw new HeartfeltHttpError("Timelapse upload failed", response.status);
+    } finally {
+      if (!video.body.locked) await video.body.cancel().catch(() => undefined);
+    }
+  }
+
   /** Sends print status events. Throws HeartfeltHttpError for a non-2xx reply (the whole batch failed). */
   async sendStatus(events: HeartfeltStatusEventBody[]): Promise<HeartfeltStatusResult[]> {
     const body = await this.request(`/api/print-farm/status`, { method: "POST", body: JSON.stringify({ events }) });

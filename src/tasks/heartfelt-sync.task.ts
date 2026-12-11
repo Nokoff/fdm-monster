@@ -59,5 +59,9 @@ export class HeartfeltSyncTask implements TaskService {
     } catch (e) {
       this.logger.warn(`Sending print status failed: ${(e as Error).message}`);
     }
+    // Transfers can take minutes. Keep them independent of status polling.
+    void this.heartfeltSyncService.publishRecentTimelapses().catch(() => {
+      this.logger.warn("Could not check for completed print timelapses");
+    });
   }
 }
