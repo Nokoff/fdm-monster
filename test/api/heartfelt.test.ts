@@ -1071,6 +1071,23 @@ describe("Heartfelt website orders", () => {
       );
       keepStage.clear();
     });
+
+    it("downloads a Ready to Print unit even when print_file.approved is false", async () => {
+      orders = [
+        {
+          ...order(1, [unit("ORD-0046-1", 1, "ready_for_print", printFile("new", { version: 1, approved: false }))]),
+          id: "hc_0046",
+          number: "0046",
+        },
+      ];
+      await request.post(`${api}/sync`).expect(200);
+
+      const o = (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0046");
+      const u = o.units.find((x: any) => x.ref === "ORD-0046-1");
+      expect(u.fileState).toBe("ready");
+      await request.get(`${api}/units/ORD-0046-1/file`).expect(200);
+      await request.post(`${api}/units/ORD-0046-1/queue`).expect(200);
+    });
   });
 
   describe("printing base", () => {

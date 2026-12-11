@@ -522,7 +522,7 @@ export class HeartfeltSyncService {
     if (u.stage === PRINT_FIX_STAGE) return "print_fix";
     if (!pf) return "none";
     if (u.fileStorageId && u.fileVersion === pf.version && !shaChanged(pf.sha256, u.fileSha256)) return "ready";
-    if (!pf.approved) return "not_approved";
+    if (!pf.approved && !DOWNLOAD_STAGES.includes(u.stage)) return "not_approved";
     if (u.fileError) return "error";
     if (!pf.sha256 || !pf.size_bytes) return "awaiting_checksum";
     if (u.fileStorageId) return "stale";
@@ -567,7 +567,7 @@ export class HeartfeltSyncService {
       throw new BadRequestException(`${u.ref} is waiting for a print fix; its current file must not be printed`);
     }
     if (!u.printFile) throw new BadRequestException(`Unit ${u.ref} has no print file yet`);
-    if (!u.printFile.approved && !opts.allowUnapproved) {
+    if (!u.printFile.approved && !opts.allowUnapproved && !DOWNLOAD_STAGES.includes(u.stage)) {
       throw new BadRequestException(`The print file of ${u.ref} is not approved yet`);
     }
 
@@ -709,7 +709,9 @@ export class HeartfeltSyncService {
       if (u.ref === exceptRef || !u.sentToPrinterId) continue;
       const b = out.get(u.sentToPrinterId) ?? { count: 0, seconds: 0, unknown: 0 };
       b.count++;
-      const meta = u.fileStorageId ? await this.fileStorageService.loadMetadata(u.fileStorageId).catch(() => null) : null;
+      const meta = u.fileStorageId
+        ? await this.fileStorageService.loadMetadata(u.fileStorageId).catch(() => null)
+        : null;
       const seconds = Number(meta?.gcodePrintTimeSeconds);
       if (Number.isFinite(seconds) && seconds > 0) b.seconds += seconds;
       else b.unknown++;
@@ -1014,8 +1016,7 @@ export class HeartfeltSyncService {
           // by hand) that same job is not a new print and must not be reported as printed again
           const sameFinishedJob = !u.printStatus && u.printedFileName === p.fileName && u.printerId === p.printerId;
           if (!sameFinishedJob) next = "printed";
-        }
-        else if ((p.state === "error" || p.state === "cancelled") && u.printStatus === "printing") next = "failed";
+        } else if ((p.state === "error" || p.state === "cancelled") && u.printStatus === "printing") next = "failed";
         if (next === u.printStatus && u.printerId === p.printerId) continue;
         if (next === u.printStatus && next !== "printing") continue;
         if (next === "printing" && previous !== "printing") u.printStartStage = u.stage;
