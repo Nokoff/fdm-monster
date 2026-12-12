@@ -163,10 +163,10 @@ describe("printer suggestions", () => {
       ],
       [{ name: "Chocolate", hex: "#6F4C2F" }],
     );
-    expect(ranked.map((r) => r.printerId)).toEqual([3, 1, 2, 4]);
+    expect(ranked.map((r) => r.printerId)).toEqual([3, 2, 1, 4]);
     expect(ranked[0].reasons).toEqual(["Sliced for Snapmaker U1", "All 2 colours loaded", "Free now"]);
-    expect(ranked[1].missing).toEqual([{ color: "#6F4C2F", type: "PLA", paletteName: "Chocolate" }]);
-    expect(ranked[2].reasons).toContain("Free in 40 min");
+    expect(ranked[2].missing).toEqual([{ color: "#6F4C2F", type: "PLA", paletteName: "Chocolate" }]);
+    expect(ranked[1].reasons).toContain("Free in 40 min");
     expect(ranked[3]).toMatchObject({ suitable: false });
   });
 
@@ -271,11 +271,11 @@ describe("printer suggestions", () => {
       "2": "ORD-0001-1",
     });
 
-    // A swap costs 30 minutes of waiting: worth waiting 10 minutes for the colour, not 2 hours
+    // A swap costs 4 hours of waiting: worth waiting 2 hours for the colour, not 5 hours
     const idle = u1(1, ["#FFFFFF"]);
     const busy = (remainingSeconds: number) => u1(2, ["#FEE5A5"], { state: "printing", remainingSeconds });
-    expect(assigned([idle, busy(600)], [cream])).toEqual({ "2": "ORD-0001-1" });
-    expect(assigned([idle, busy(7200)], [cream])).toEqual({ "1": "ORD-0001-1" });
+    expect(assigned([idle, busy(7200)], [cream])).toEqual({ "2": "ORD-0001-1" });
+    expect(assigned([idle, busy(5 * 3600)], [cream])).toEqual({ "1": "ORD-0001-1" });
 
     // Between equal printers, the one free sooner gets the more urgent unit
     const printing = (id: number, remainingSeconds: number) =>
