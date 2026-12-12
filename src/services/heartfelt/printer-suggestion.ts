@@ -254,10 +254,11 @@ export function suggestPrinters(
       // Sent units print first, so they push this one back
       if (backlog) reasons.push(sentText(backlog));
 
-      // Lower is better: unsuitable last, then swaps (each worth 30 min), then wait, offline at the end
+      // Lower is better: unsuitable last, then swaps (each worth 4 h), then wait, offline at the end
       // Unknown (offline, or busy with no finish time) counts as 48 h, plus anything already sent here
       const wait = freeIn === null ? 48 * 3600 + backlogSeconds : freeIn;
-      const score = (suitable ? 0 : 1e9) + missing.length * 1800 + wait + (p.online && !p.bedClear ? 300 : 0);
+      // Each missing colour (a spool swap) is worth 4 hours of waiting
+      const score = (suitable ? 0 : 1e9) + missing.length * 4 * 3600 + wait + (p.online && !p.bedClear ? 300 : 0);
       return {
         printerId: p.printerId,
         name: p.name,
