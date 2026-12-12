@@ -11,14 +11,68 @@ export function nearestPaletteName(color: string | null, palette: { name: string
   return best && best.d <= COLOUR_MATCH_DISTANCE ? best.name : null;
 }
 
-/** CIE76 ΔE; about 2.3 is a just-noticeable difference */
-export const COLOUR_MATCH_DISTANCE = 12;
+/**
+ * CIEDE2000 ΔE: about 1 is a just-noticeable difference. 9 lets near shades of one filament match (a tan sliced as
+ * #D6AD92 against a loaded #F5C49A is 7.5) while keeping white and beige (10.7) or cream and peach (12.4) apart.
+ * The older CIE76 formula overstated differences between light, warm colours, so near shades asked for a swap.
+ */
+export const COLOUR_MATCH_DISTANCE = 9;
 
 export function colourDistance(a: string, b: string): number | null {
   const la = toLab(a);
   const lb = toLab(b);
   if (!la || !lb) return null;
-  return Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]);
+  return ciede2000(la, lb);
+}
+
+const RAD = Math.PI / 180;
+
+function ciede2000([L1, a1, b1]: [number, number, number], [L2, a2, b2]: [number, number, number]): number {
+  const cBar = (Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2;
+  const g = 0.5 * (1 - Math.sqrt(cBar ** 7 / (cBar ** 7 + 25 ** 7)));
+  const a1p = (1 + g) * a1;
+  const a2p = (1 + g) * a2;
+  const c1 = Math.hypot(a1p, b1);
+  const c2 = Math.hypot(a2p, b2);
+  const hue = (b: number, a: number) => {
+    if (a === 0 && b === 0) return 0;
+    const h = Math.atan2(b, a) / RAD;
+    return h < 0 ? h + 360 : h;
+  };
+  const h1 = hue(b1, a1p);
+  const h2 = hue(b2, a2p);
+  const chromatic = c1 * c2 !== 0;
+
+  let dh = 0;
+  if (chromatic) {
+    dh = h2 - h1;
+    if (dh > 180) dh -= 360;
+    else if (dh < -180) dh += 360;
+  }
+  const dL = L2 - L1;
+  const dC = c2 - c1;
+  const dH = 2 * Math.sqrt(c1 * c2) * Math.sin((dh * RAD) / 2);
+
+  const lMean = (L1 + L2) / 2;
+  const cMean = (c1 + c2) / 2;
+  let hMean = h1 + h2;
+  if (chromatic) {
+    if (Math.abs(h1 - h2) > 180) hMean += hMean < 360 ? 360 : -360;
+    hMean /= 2;
+  }
+  const t =
+    1 -
+    0.17 * Math.cos((hMean - 30) * RAD) +
+    0.24 * Math.cos(2 * hMean * RAD) +
+    0.32 * Math.cos((3 * hMean + 6) * RAD) -
+    0.2 * Math.cos((4 * hMean - 63) * RAD);
+  const dTheta = 30 * Math.exp(-(((hMean - 275) / 25) ** 2));
+  const rC = 2 * Math.sqrt(cMean ** 7 / (cMean ** 7 + 25 ** 7));
+  const sL = 1 + (0.015 * (lMean - 50) ** 2) / Math.sqrt(20 + (lMean - 50) ** 2);
+  const sC = 1 + 0.045 * cMean;
+  const sH = 1 + 0.015 * cMean * t;
+  const rT = -Math.sin(2 * dTheta * RAD) * rC;
+  return Math.sqrt((dL / sL) ** 2 + (dC / sC) ** 2 + (dH / sH) ** 2 + rT * (dC / sC) * (dH / sH));
 }
 
 function toLab(hex: string): [number, number, number] | null {
