@@ -64,6 +64,10 @@ export interface NextPrintCandidate extends SuggestionUnit {
   orderNumber: string;
   customerName: string;
   itemName: string | null;
+  /** The product's short name on the website, when it has one */
+  shortName?: string | null;
+  /** The text for the figurine's base, which usually names it */
+  engraving?: string | null;
   shipBy: string | null;
   operationsUrl: string | null;
   /** The print file is an unsliced project that must be sliced before it can print */
@@ -77,6 +81,8 @@ export interface NextPrintSuggestion {
   orderNumber: string;
   customerName: string;
   itemName: string | null;
+  shortName: string | null;
+  engraving: string | null;
   shipBy: string | null;
   operationsUrl: string | null;
   needsSlicing: boolean;
@@ -138,6 +144,8 @@ export function assignNextPrints(
       orderNumber: unit.orderNumber,
       customerName: unit.customerName,
       itemName: unit.itemName,
+      shortName: unit.shortName ?? null,
+      engraving: unit.engraving ?? null,
       shipBy: unit.shipBy,
       operationsUrl: unit.operationsUrl,
       needsSlicing: unit.needsSlicing,

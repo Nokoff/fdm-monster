@@ -127,6 +127,10 @@ export interface HeartfeltUnitDto {
   lineId: string;
   sku: string | null;
   itemName: string | null;
+  /** The product's short name on the website, when it has one */
+  shortName: string | null;
+  /** The text for the figurine's base, which usually names it */
+  engraving: string | null;
   colourCount: number | null;
   labelSeq: number | null;
   fileBase: string;
@@ -259,6 +263,29 @@ export function colourCountsFrom(payload: Record<string, any> | null | undefined
     }
   }
   return counts;
+}
+
+/**
+ * The website's short product name and base engraving by unit ref, read from the stored order payload. A website
+ * that does not send `base_engraving` yet still has the engraving among the unit's personalisation fields.
+ */
+export function unitLabelsFrom(
+  payload: Record<string, any> | null | undefined,
+): Map<string, { shortName: string | null; engraving: string | null }> {
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const labels = new Map<string, { shortName: string | null; engraving: string | null }>();
+  for (const item of Array.isArray(payload?.items) ? payload.items : []) {
+    for (const unit of Array.isArray(item?.units) ? item.units : []) {
+      if (typeof unit?.ref !== "string") continue;
+      const fields = Object.entries(unit.personalisation ?? item.personalisation ?? {});
+      const field = fields.find(([key]) => /base\s*engraving|engraving text/i.test(key));
+      labels.set(unit.ref, {
+        shortName: text(item.short_name),
+        engraving: text(unit.base_engraving) ?? text(field?.[1]),
+      });
+    }
+  }
+  return labels;
 }
 
 export interface LivePrintSample {
@@ -1146,6 +1173,7 @@ export class HeartfeltSyncService {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
     const websiteColours = colourCountsFrom(o.payload);
+    const labels = unitLabelsFrom(o.payload);
     const units = [...o.units]
       .sort((a, b) => (a.labelSeq ?? 999) - (b.labelSeq ?? 999) || a.ref.localeCompare(b.ref))
       .map((u): HeartfeltUnitDto => {
@@ -1157,6 +1185,8 @@ export class HeartfeltSyncService {
           lineId: u.lineId,
           sku: u.sku,
           itemName: u.itemName,
+          shortName: labels.get(u.ref)?.shortName ?? null,
+          engraving: labels.get(u.ref)?.engraving ?? null,
           colourCount,
           labelSeq: u.labelSeq,
           fileBase: u.fileBase,

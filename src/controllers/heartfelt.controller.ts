@@ -255,6 +255,8 @@ export class HeartfeltController {
             orderNumber: o.number,
             customerName: o.customerName,
             itemName: u.itemName,
+            shortName: u.shortName,
+            engraving: u.engraving,
             shipBy: o.shipBy,
             operationsUrl: u.operationsUrl,
             needsSlicing: u.printFile?.kind === "project",

@@ -8,7 +8,7 @@ import { DITokens } from "@/container.tokens";
 import { PrintJob } from "@/entities/print-job.entity";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { HeartfeltClient } from "@/services/heartfelt/heartfelt.client";
-import type { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
+import { type HeartfeltSyncService, unitLabelsFrom } from "@/services/heartfelt/heartfelt-sync.service";
 import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt/heartfelt-status.service";
 import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
 import type { LiveStatusService } from "@/services/farm/live-status.service";
@@ -337,6 +337,24 @@ function make3mf() {
   ); // incompressible, so the file needs several Range parts
   return zip.toBuffer();
 }
+
+describe("short product name and base engraving", () => {
+  const labels = (item: any) => unitLabelsFrom({ items: [item] }).get("ORD-1-1");
+
+  it("takes the website's short name and engraving", () => {
+    const units = [{ ref: "ORD-1-1", base_engraving: "Coach Sam", personalisation: { "Base Engraving": "Coach" } }];
+    expect(labels({ short_name: " Bobblehead ", units })).toEqual({ shortName: "Bobblehead", engraving: "Coach Sam" });
+  });
+
+  it("finds the engraving among the personalisation fields until the website sends it", () => {
+    const units = [{ ref: "ORD-1-1", personalisation: { Hobby: "Golf", "Base engraving ": "Coach Sam" } }];
+    expect(labels({ units })).toEqual({ shortName: null, engraving: "Coach Sam" });
+    expect(labels({ personalisation: { "Engraving text": "Sam" }, units: [{ ref: "ORD-1-1" }] })?.engraving).toBe(
+      "Sam",
+    );
+    expect(labels({ units: [{ ref: "ORD-1-1", personalisation: { Hobby: "Golf" } }] })?.engraving).toBeNull();
+  });
+});
 
 describe("Heartfelt website orders", () => {
   let request: TestAgent<Test>;
