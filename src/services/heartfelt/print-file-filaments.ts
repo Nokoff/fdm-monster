@@ -2,12 +2,13 @@ import { open, stat } from "node:fs/promises";
 import AdmZip from "adm-zip";
 import type { HeartfeltFilament } from "@/entities/heartfelt.entity";
 import { normalizeColor } from "@/services/farm/live-status.mapper";
+import { usedProjectSlots } from "./project-used-slots";
 
 /**
  * Farm fork: reads the filaments a print file uses (slot, colour, material, grams).
  *
  * - Sliced Bambu/Orca .gcode.3mf: Metadata/slice_info.config lists only the filaments the plate uses
- * - Project .3mf: Metadata/project_settings.config lists every project filament
+ * - Project .3mf: Metadata/project_settings.config lists every project filament; only the ones the model uses count
  * - Plain .gcode: the slicer's "; filament_colour = …" footer/header comments
  */
 export async function readPrintFileFilaments(filePath: string): Promise<HeartfeltFilament[]> {
@@ -87,8 +88,13 @@ function read3mf(filePath: string): HeartfeltFilament[] {
     if (used.length) return used;
   }
   const project = zip.getEntry("Metadata/project_settings.config");
-  if (project) return parseProjectSettings(project.getData().toString("utf8"));
-  return [];
+  if (!project) return [];
+  const json = project.getData().toString("utf8");
+  const all = parseProjectSettings(json);
+  if (!all.length) return all;
+  const used = usedProjectSlots((name) => zip.getEntry(name)?.getData().toString("utf8") ?? null, JSON.parse(json));
+  const filtered = used ? all.filter((f) => used.has(f.slot)) : [];
+  return filtered.length ? filtered : all;
 }
 
 async function readGcode(filePath: string): Promise<HeartfeltFilament[]> {

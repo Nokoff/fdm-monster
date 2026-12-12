@@ -376,6 +376,7 @@ export class HeartfeltSyncService {
       return { configured: true, received, changed, downloaded: 0, error: state.lastError };
     }
 
+    await this.recheckProjectFilaments();
     const downloaded = await this.downloadPending(this.downloadsPerPoll);
     if (changed || downloaded) this.logger.log(`Poll: ${changed} order(s) changed, ${downloaded} file(s) downloaded`);
     return { configured: true, received, changed, downloaded, error: null };
@@ -531,6 +532,29 @@ export class HeartfeltSyncService {
     if (!pf.sha256 || !pf.size_bytes) return "awaiting_checksum";
     if (u.fileStorageId) return "stale";
     return "pending";
+  }
+
+  private projectFilamentsChecked = false;
+
+  /**
+   * Once per start: re-reads the filaments of unsliced projects already in storage, which were stored with every
+   * filament slot of the project instead of the ones the model uses.
+   */
+  async recheckProjectFilaments(): Promise<void> {
+    if (this.projectFilamentsChecked) return;
+    this.projectFilamentsChecked = true;
+    const units = await this.unitRepository.find({ where: { removed: false, fileStorageId: Not(IsNull()) } });
+    for (const u of units) {
+      if (u.printFile?.kind !== "project") continue;
+      try {
+        const filaments = await readPrintFileFilaments(this.fileStorageService.getFilePath(u.fileStorageId!));
+        if (!filaments.length || filaments.length === u.filaments?.length) continue;
+        u.filaments = filaments;
+        await this.unitRepository.save(u);
+      } catch (e) {
+        this.logger.warn(`Could not re-read the filaments of ${u.ref}: ${(e as Error).message}`);
+      }
+    }
   }
 
   /** Downloads up to `limit` approved print files the farm does not have yet. Returns how many succeeded. */

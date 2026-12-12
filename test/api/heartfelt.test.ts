@@ -15,6 +15,7 @@ import type { LiveStatusService } from "@/services/farm/live-status.service";
 import type { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { namedPart, parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
+import { paintedSlots, usedProjectSlots } from "@/services/heartfelt/project-used-slots";
 import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
 import { colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
 import type { Repository } from "typeorm";
@@ -96,6 +97,27 @@ describe("print file filaments", () => {
       { slot: 1, color: "#FF0000", type: "PLA", grams: 1.5 },
       { slot: 2, color: "#00AE42", type: "PLA", grams: 2.25 },
     ]);
+  });
+
+  it("finds the filaments a project actually uses", () => {
+    expect(paintedSlots("4")).toEqual([1]);
+    expect(paintedSlots("8")).toEqual([2]);
+    expect(paintedSlots("1C")).toEqual([4]);
+    // Split in two: filament 3 and unpainted
+    expect(paintedSlots("00C1").sort()).toEqual([0, 3]);
+
+    const files: Record<string, string> = {
+      "3D/3dmodel.model": `<object id="2"><components><component p:path="/3D/Objects/a.model" objectid="1"/></components></object>`,
+      "3D/Objects/a.model": `<object id="1"><mesh><triangle v1="0" paint_color="8"/><triangle v1="1"/></mesh></object>`,
+      "Metadata/model_settings.config": `<object id="2"><metadata key="extruder" value="3"/>
+        <part id="1" subtype="normal_part"></part>
+        <part id="9" subtype="negative_part"><metadata key="extruder" value="5"/></part></object>`,
+    };
+    const read = (name: string) => files[name] ?? null;
+    expect([...usedProjectSlots(read, {})!].sort()).toEqual([2, 3]);
+    // A mesh that cannot be found: every slot is kept
+    delete files["3D/Objects/a.model"];
+    expect(usedProjectSlots(read, {})).toBeNull();
   });
 
   it("matches near colours to palette names", () => {
