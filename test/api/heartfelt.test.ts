@@ -17,7 +17,7 @@ import { namedPart, parseFileName, sameOrderNumber, storageFileName } from "@/se
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
 import { paintedSlots, usedProjectSlots } from "@/services/heartfelt/project-used-slots";
 import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
-import { colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
+import { COLOUR_MATCH_DISTANCE, colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
 import type { Repository } from "typeorm";
 import type { Test } from "supertest";
 import { createTestPrinter } from "./test-data/create-printer";
@@ -122,6 +122,9 @@ describe("print file filaments", () => {
 
   it("matches near colours to palette names", () => {
     expect(colourDistance("#FEE5A5", "#FEE5A5")).toBe(0);
+    expect(colourDistance("#D6AD92", "#F5C49A")!).toBeLessThan(COLOUR_MATCH_DISTANCE); // near tan shades match
+    expect(colourDistance("#FFFFFF", "#F5F5DC")!).toBeGreaterThan(COLOUR_MATCH_DISTANCE); // white vs beige
+    expect(colourDistance("#FEE5A5", "#F5C49A")!).toBeGreaterThan(COLOUR_MATCH_DISTANCE); // cream vs peach
     const palette = [
       { name: "Cream", hex: "#FEE5A5" },
       { name: "Black", hex: "#000000" },
@@ -368,6 +371,8 @@ describe("Heartfelt website orders", () => {
   const requests: { path: string; range?: string; auth?: string }[] = [];
   let orders: any[] = [];
   let cancelled: any[] = [];
+  /** Orders marked completed on the website; null = a website without status=completed (it answers 400) */
+  let completed: any[] | null = [];
   let linkValid = "sig1";
   let events: Repository<HeartfeltStatusEvent>;
   let statusService: HeartfeltStatusService;
@@ -438,7 +443,9 @@ describe("Heartfelt website orders", () => {
         return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
       }
       if (url.pathname === "/api/print-farm/orders") {
-        const list = url.searchParams.get("status") === "cancelled" ? cancelled : orders;
+        const status = url.searchParams.get("status");
+        if (status === "completed" && !completed) return json(400, { error: "invalid_payload" });
+        const list = status === "cancelled" ? cancelled : status === "completed" ? completed : orders;
         return json(200, { orders: list, at: "2026-12-05T16:50:00+02:00" });
       }
       if (url.pathname === "/api/print-farm/status" && req.method === "POST") {
@@ -732,6 +739,29 @@ describe("Heartfelt website orders", () => {
     await request.post(`${api}/units/ORD-0041-1/download`).expect(200);
     const o = (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0041");
     expect(o.units[0]).toMatchObject({ fileState: "ready", fileError: null });
+  });
+
+  it("drops a print-fix unit once its order is marked completed on the website", async () => {
+    const fixOrder = (version: number, extra: any = {}) => ({
+      ...order(version, [unit("ORD-0042-1", 1, "print_fix", printFile("sig1"))]),
+      id: "hc_0042",
+      number: "0042",
+      ...extra,
+    });
+    orders = [fixOrder(1)];
+    completed = null; // an older website: the poll carries on without completed orders
+    expect((await request.post(`${api}/sync`).expect(200)).body.error).toBeNull();
+    const open = async () => (await request.get(`${api}/orders?open=true`).expect(200)).body.map((o: any) => o.id);
+    expect(await open()).toContain("hc_0042");
+
+    // Marked completed: it leaves status=paid and shows up under status=completed instead
+    orders = [];
+    completed = [fixOrder(2, { status: "completed" })];
+    await request.post(`${api}/sync`).expect(200);
+    const o = (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0042");
+    expect(o.status).toBe("completed");
+    expect(await open()).not.toContain("hc_0042");
+    completed = [];
   });
 
   it("refuses to queue an unsliced project file", async () => {

@@ -91,7 +91,10 @@ export class HeartfeltClient {
     return process.env.HEARTFELT_BASE_URL?.trim().replace(/\/+$/, "") || null;
   }
 
-  async listOrders(status: "paid" | "cancelled", updatedSince?: string | null): Promise<HeartfeltOrdersReply> {
+  async listOrders(
+    status: "paid" | "cancelled" | "completed",
+    updatedSince?: string | null,
+  ): Promise<HeartfeltOrdersReply> {
     const query = new URLSearchParams({ status });
     if (updatedSince) query.set("updated_since", updatedSince);
     const body = await this.getJson(`/api/print-farm/orders?${query}`);

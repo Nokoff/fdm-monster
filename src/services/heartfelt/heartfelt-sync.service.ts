@@ -378,12 +378,15 @@ export class HeartfeltSyncService {
     try {
       const paid = await this.heartfeltClient.listOrders("paid", state.cursor);
       const cancelled = await this.heartfeltClient.listOrders("cancelled", state.cursor);
-      for (const order of [...paid.orders, ...cancelled.orders]) {
+      const completed = await this.listCompleted(state.cursor);
+      for (const order of [...paid.orders, ...cancelled.orders, ...(completed?.orders ?? [])]) {
         received++;
         if (await this.upsertOrder(order)) changed++;
       }
-      // Both replies' `at` were taken before their query; the earlier one is safe for both next time
-      state.cursor = Date.parse(paid.at) <= Date.parse(cancelled.at) ? paid.at : cancelled.at;
+      // Every reply's `at` was taken before its query; the earliest is safe for all of them next time
+      state.cursor = [paid.at, cancelled.at, ...(completed ? [completed.at] : [])].reduce((a, b) =>
+        Date.parse(a) <= Date.parse(b) ? a : b,
+      );
 
       if (!state.paletteAt || Date.now() - new Date(state.paletteAt).getTime() > PALETTE_REFRESH_MS) {
         try {
@@ -407,6 +410,21 @@ export class HeartfeltSyncService {
     const downloaded = await this.downloadPending(this.downloadsPerPoll);
     if (changed || downloaded) this.logger.log(`Poll: ${changed} order(s) changed, ${downloaded} file(s) downloaded`);
     return { configured: true, received, changed, downloaded, error: null };
+  }
+
+  /**
+   * Orders marked completed or shipped on the website. They leave status=paid, so without this the farm would keep
+   * their last copy (a unit at Print Fix stays on Up next). A website without status=completed answers 400: the
+   * poll carries on without it, and the first poll after the website has it still finds them (their version moves
+   * on that read).
+   */
+  private async listCompleted(cursor: string | null) {
+    try {
+      return await this.heartfeltClient.listOrders("completed", cursor);
+    } catch (e) {
+      if (e instanceof HeartfeltHttpError && e.status === 400) return null;
+      throw e;
+    }
   }
 
   /** Stores one order object. Returns true when it was new or a newer version. */
@@ -444,7 +462,7 @@ export class HeartfeltSyncService {
     const order = existing ?? this.orderRepository.create({ id: o.id });
     order.number = String(o.number);
     order.version = o.version;
-    order.status = o.status === "cancelled" ? "cancelled" : "paid";
+    order.status = o.status === "cancelled" || o.status === "completed" ? o.status : "paid";
     order.customerName = String(o.customer?.name ?? "").trim() || "(no name)";
     order.paidAt = o.paid_at ?? null;
     order.shipBy = o.ship_by ?? null;
@@ -517,8 +535,9 @@ export class HeartfeltSyncService {
       await this.cancelWaitingJob(u, `Unit ${u.ref} removed from order ${order.number}`);
       toSave.push(u);
     }
-    if (order.status === "cancelled") {
-      for (const u of toSave) await this.cancelWaitingJob(u, `Order ${order.number} cancelled`);
+    if (order.status !== "paid") {
+      const why = order.status === "cancelled" ? "cancelled" : "marked completed on the website";
+      for (const u of toSave) await this.cancelWaitingJob(u, `Order ${order.number} ${why}`);
     }
     if (toSave.length) await this.unitRepository.save(toSave);
     return true;
@@ -698,7 +717,7 @@ export class HeartfeltSyncService {
     const order = u.order ?? (await this.orderRepository.findOneBy({ id: u.orderId }));
     if (!order) return;
     const reply = await this.heartfeltClient.listOrders(
-      order.status === "cancelled" ? "cancelled" : "paid",
+      order.status === "cancelled" || order.status === "completed" ? order.status : "paid",
       order.remoteUpdatedAt,
     );
     const fresh = reply.orders.find((o) => o.id === order.id);
