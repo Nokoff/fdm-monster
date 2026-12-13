@@ -41,6 +41,18 @@ const MOONRAKER_OBJECTS = [
   "print_task_config=filament_color_rgba,filament_type,filament_sub_type,filament_vendor,filament_exist",
 ];
 
+interface PrinterReading {
+  job: LiveJob;
+  error: string | null;
+}
+
+interface PrinterFeed {
+  /** What the printer last answered, or why it didn't, and when */
+  last?: PrinterReading & { at: number };
+  /** The request to it that is still running */
+  pending?: Promise<void>;
+}
+
 /** Farm fork: one combined live view of every printer for the Live dashboard. */
 export class LiveStatusService {
   private readonly logger: LoggerService;
@@ -48,6 +60,11 @@ export class LiveStatusService {
   private readonly farmStateRepository: Repository<PrinterFarmState>;
   private readonly metaCache = new Map<string, { at: number; meta: MoonrakerFileMeta | null }>();
   requestTimeoutMs = 4000;
+  /** The longest the live view waits for one printer before answering with what that printer last said */
+  waitBudgetMs = 1000;
+  /** Older than this, a printer's last answer says nothing about now */
+  staleAfterMs = 15_000;
+  private readonly feeds = new Map<string, PrinterFeed>();
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -88,21 +105,44 @@ export class LiveStatusService {
             : null,
           updatedAt: new Date().toISOString(),
         };
-        try {
-          const job = await this.jobFor(printer.id, printer.printerType, printer.enabled);
-          const order = await this.heartfeltSyncService.describeFile(job.fileName, job.state).catch(() => null);
-          return { ...base, ...job, order, online: job.state !== "offline", error: null };
-        } catch (e) {
-          return {
-            ...base,
-            ...mapBambuState(null),
-            order: null,
-            online: false,
-            error: (e as Error).message,
-          };
-        }
+        const { job, error } = await this.readingFor(printer.id, printer.printerType, printer.enabled);
+        const order = error
+          ? null
+          : await this.heartfeltSyncService.describeFile(job.fileName, job.state).catch(() => null);
+        return { ...base, ...job, order, online: job.state !== "offline", error };
       }),
     );
+  }
+
+  /**
+   * Each printer is asked on its own, one request at a time, so a silent one holds up neither the
+   * others nor the page: it shows its last answer until its request succeeds or fails.
+   */
+  private async readingFor(printerId: number, printerType: number, enabled: boolean): Promise<PrinterReading> {
+    const key = `${printerId}|${printerType}|${enabled}`;
+    const feed = this.feeds.get(key) ?? {};
+    this.feeds.set(key, feed);
+
+    feed.pending ??= this.jobFor(printerId, printerType, enabled)
+      .then(
+        (job) => void (feed.last = { job, error: null, at: Date.now() }),
+        (e) =>
+          void (feed.last = {
+            job: mapBambuState(null),
+            error: (e as Error).message,
+            at: Date.now(),
+          }),
+      )
+      .finally(() => (feed.pending = undefined));
+
+    const recent = () => (feed.last && Date.now() - feed.last.at <= this.staleAfterMs ? feed.last : undefined);
+    // A printer that just failed is retried in the background: its card already says what is wrong
+    if (!recent()?.error) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([feed.pending, new Promise((resolve) => (timer = setTimeout(resolve, this.waitBudgetMs)))]);
+      clearTimeout(timer);
+    }
+    return recent() ?? { job: mapBambuState(null), error: "Printer not responding" };
   }
 
   /** Streams the largest slicer thumbnail of the file a Moonraker printer is printing. */

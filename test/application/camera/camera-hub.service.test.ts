@@ -121,6 +121,22 @@ describe(CameraHubService.name, () => {
     await vi.waitFor(() => expect(sources[0].stopped).toBe(1));
   });
 
+  it("keeps the source running while it is polled for snapshots", async () => {
+    const { hub, sources } = makeHub();
+    hub.idleStopMs = 60;
+    const first = hub.snapshot(1, 1000);
+    await vi.waitFor(() => expect(sources).toHaveLength(1));
+    sources[0].emit(fakeJpeg(4, 10));
+    await first;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await hub.snapshot(1, 1000);
+    }
+    expect(sources).toHaveLength(1);
+    expect(sources[0].stopped).toBe(0);
+    await vi.waitFor(() => expect(sources[0].stopped).toBe(1));
+  });
+
   it("snapshot times out with a helpful error", async () => {
     const { hub } = makeHub();
     await expect(hub.snapshot(1, 30)).rejects.toThrow(/No camera frame within 30ms/);

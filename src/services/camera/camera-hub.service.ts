@@ -89,7 +89,11 @@ export class CameraHubService {
   /** Returns the latest frame, waiting for a fresh one if none is recent. */
   async snapshot(cameraId: number, timeoutMs = 12000, maxAgeMs = 5000): Promise<Buffer> {
     const channel = await this.ensureChannel(cameraId);
+    // Each snapshot restarts the idle countdown, so a camera polled for stills stays connected
+    clearTimeout(channel.stopTimer);
+    channel.stopTimer = undefined;
     if (channel.lastFrame && channel.lastFrameAt && Date.now() - channel.lastFrameAt <= maxAgeMs) {
+      this.releaseIfIdle(channel);
       return channel.lastFrame;
     }
     channel.holds++;
