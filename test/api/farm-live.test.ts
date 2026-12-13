@@ -250,6 +250,14 @@ describe("live status mapping", () => {
       printerState: "error",
       stateMessage: "T3: The feeder detects an abnormal encoder wheel speed during filament loading.",
     });
+    // The U1 gives a runout in print_stats.exception, with an empty message
+    const exception = { id: 523, index: 1, code: 0, message: "e1_filament runout", level: 2 };
+    expect(mapMoonrakerStatus({ print_stats: { state: "paused", message: "", exception } })).toMatchObject({
+      printerState: "paused",
+      stateMessage: "T1: Filament runout",
+    });
+    // Only a pause shows it: the printer may still hold the last exception while printing
+    expect(mapMoonrakerStatus({ print_stats: { state: "printing", exception } }).stateMessage).toBeNull();
     expect(mapMoonrakerStatus(u1Status)).toMatchObject({ printerState: "printing", stateMessage: null });
     expect(mapMoonrakerStatus({ print_stats: { state: "error", message: "MCU shutdown" } }).printerState).toBeNull();
   });

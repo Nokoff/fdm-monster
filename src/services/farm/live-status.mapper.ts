@@ -78,22 +78,24 @@ export interface MoonrakerFileMeta {
 }
 
 /**
- * Snapmaker U1 feeder faults that pause a print, as the printer words them in print_stats.message, e.g.
- * "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!". Matched faults are shown in plain
- * words and count as a printer error (needs someone), not a plain pause.
+ * Snapmaker U1 pause reasons worded plainly, as the printer reports them, e.g. "e1_filament runout" or
+ * "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!". A fault counts as a printer error
+ * (needs someone), not a plain pause.
  */
-const KLIPPER_FAULTS: { re: RegExp; text: string }[] = [
+const KLIPPER_MESSAGES: { re: RegExp; text: string; fault: boolean }[] = [
   {
     re: /extruder\[(\d+)\].*error:\s*wheel_speed/i,
     text: "The feeder detects an abnormal encoder wheel speed during filament loading.",
+    fault: true,
   },
+  { re: /^e(\d+)_filament runout/i, text: "Filament runout", fault: false },
 ];
 
-/** A Klipper pause message in plain words when it is a known fault (prefixed with the toolhead, e.g. "T3: "), else as is */
+/** A Klipper pause message in plain words when it is a known one (prefixed with the toolhead, e.g. "T3: "), else as is */
 export function describeKlipperMessage(message: string): { text: string; fault: boolean } {
-  for (const f of KLIPPER_FAULTS) {
-    const match = f.re.exec(message);
-    if (match) return { text: match[1] !== undefined ? `T${match[1]}: ${f.text}` : f.text, fault: true };
+  for (const m of KLIPPER_MESSAGES) {
+    const match = m.re.exec(message);
+    if (match) return { text: `T${match[1]}: ${m.text}`, fault: m.fault };
   }
   return { text: message, fault: false };
 }
@@ -157,7 +159,9 @@ export function mapMoonrakerStatus(status: Record<string, any>, meta?: Moonraker
 
   // Klipper's own error state ends the print (reported as failed); a pause, including a runout, can be resumed.
   // A known feeder fault in the pause message is a printer error: it waits for someone at the printer.
-  const pauseMessage = state === "paused" && ps.message ? describeKlipperMessage(String(ps.message)) : null;
+  // The U1 often leaves print_stats.message empty and gives the reason (e.g. a runout) in print_stats.exception.
+  const pauseReason = state === "paused" ? ps.message || ps.exception?.message : null;
+  const pauseMessage = pauseReason ? describeKlipperMessage(String(pauseReason)) : null;
 
   return {
     state,
