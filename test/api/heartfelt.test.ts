@@ -677,7 +677,7 @@ describe("Heartfelt website orders", () => {
     expect(await sync.describeFile("ORD-40-4 Thandi M.gcode")).toMatchObject({
       orderNumber: "0040",
       matchedBy: "ref",
-      units: [{ ref: "ORD-0040-4", operationsUrl: "https://shop.test/operations/items/ORD-0040-4" }],
+      units: [{ ref: "ORD-0040-4", operationsUrl: "https://shop.test/operations/items/ORD-0040-4", engraving: null }],
     });
     // Production label 2 is now ORD-0040-4 after the amendment
     expect((await sync.describeFile("0040 - 2. Amahle.gcode.3mf"))?.units.map((u) => u.ref)).toEqual(["ORD-0040-4"]);

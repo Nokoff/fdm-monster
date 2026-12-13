@@ -213,6 +213,10 @@ export interface FileOrderMatch {
   units: {
     ref: string;
     itemName: string | null;
+    /** The product's short name on the website, when it has one */
+    shortName: string | null;
+    /** The text for the figurine's base, which usually names it */
+    engraving: string | null;
     stage: string;
     personalisation: Record<string, unknown> | null;
     operationsUrl: string | null;
@@ -936,6 +940,7 @@ export class HeartfeltSyncService {
     const m = await this.matchFileName(fileName);
     if (!m) return null;
     const operationsUrls = operationsUrlsFrom(m.order.payload);
+    const labels = unitLabelsFrom(m.order.payload);
     const active = printerState === "printing" || printerState === "paused";
     const [website, state] = await Promise.all([
       this.heartfeltStatusService.latestByUnit(m.units.map((u) => u.ref)),
@@ -951,6 +956,8 @@ export class HeartfeltSyncService {
       units: m.units.map((u) => ({
         ref: u.ref,
         itemName: u.itemName,
+        shortName: labels.get(u.ref)?.shortName ?? null,
+        engraving: labels.get(u.ref)?.engraving ?? null,
         stage: u.stage,
         personalisation: u.personalisation,
         operationsUrl: operationsUrls.get(u.ref) ?? null,
