@@ -1163,8 +1163,16 @@ export class HeartfeltSyncService {
     const jobs = jobIds.length ? await this.jobRepository.find({ where: { id: In(jobIds) } }) : [];
     const jobStatus = new Map(jobs.map((j) => [j.id, j.status]));
     const website = await this.heartfeltStatusService.latestByUnit(orders.flatMap((o) => o.units.map((u) => u.ref)));
-    // Each printer's model and colour range from the Farm page decide where a unit goes
-    const routing: RoutingPrinter[] = (await this.farmStateRepository.find()).filter((p) => p.printerModel);
+    // Each printer's model and colour range decide where a unit goes; disabled printers are not named
+    const names = new Map((await this.printerCache.listCachedPrinters(false)).map((p) => [p.id, p.name]));
+    const routing: RoutingPrinter[] = (await this.farmStateRepository.find())
+      .filter((p) => p.printerModel)
+      .map((p) => ({
+        name: names.get(p.printerId),
+        printerModel: p.printerModel,
+        minColours: p.minColours,
+        maxColours: p.maxColours,
+      }));
     const dtos = orders.map((o) =>
       this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing),
     );

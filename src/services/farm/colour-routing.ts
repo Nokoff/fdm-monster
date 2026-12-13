@@ -10,15 +10,17 @@ export { takesColours, type ColourRange };
  * whose range covers its colour count and whose model the file was sliced for.
  */
 export interface RoutingPrinter extends ColourRange {
-  /** Model set on the Farm page */
+  /** Model set in the printer's settings or on the Farm page */
   printerModel: string | null;
+  /** The printer's name; labels show the model alone without it */
+  name?: string | null;
 }
 
 /** Where one unit should print, and anything that stops it going there */
 export interface UnitRoute {
   /** Colours the print uses: from the file when it has been read, else the website's colour count */
   colours: number | null;
-  /** Printer model(s) whose colour range covers it, e.g. "Snapmaker U1"; null when none */
+  /** Printer(s) whose colour range covers it, e.g. "Workshop (Snapmaker U1)"; null when none */
   label: string | null;
   /** Why it cannot go to any printer, e.g. sliced for the wrong one; null when fine */
   problem: string | null;
@@ -55,15 +57,31 @@ export function unitColourCount(unit: {
   return (unit.unsliced ? website || file : file || website) || 0;
 }
 
-/** Models (as typed on the Farm page) of the printers whose colour range covers this count, without repeats */
-function modelsTaking(printers: RoutingPrinter[], colours: number): string[] {
-  const seen = new Map<string, string>();
+interface ModelGroup {
+  model: string;
+  names: string[];
+}
+
+/** Printers whose colour range covers this count, grouped by model (as typed in their settings) */
+function modelsTaking(printers: RoutingPrinter[], colours: number): ModelGroup[] {
+  const seen = new Map<string, ModelGroup>();
   for (const p of printers) {
     const key = normalizePrinterModel(p.printerModel);
-    if (key && takesColours(p, colours) && !seen.has(key)) seen.set(key, p.printerModel!.trim());
+    if (!key || !takesColours(p, colours)) continue;
+    const group = seen.get(key) ?? { model: p.printerModel!.trim(), names: [] };
+    seen.set(key, group);
+    const name = p.name?.trim();
+    if (name) group.names.push(name);
   }
   return [...seen.values()];
 }
+
+/** "Workshop or Office (Snapmaker U1)": the printer's name first, its model in brackets */
+function groupLabel({ model, names }: ModelGroup): string {
+  return names.length ? `${names.join(" or ")} (${model})` : model;
+}
+
+const printersLabel = (groups: ModelGroup[]) => groups.map(groupLabel).join(" or ");
 
 /**
  * Routes a website unit by its colour count over the farm's printers. The file's own filaments win over the
@@ -91,13 +109,16 @@ export function routeUnit(
       problem: `No printer takes ${plural(colours)}: set colour ranges on the Farm page`,
     };
   }
-  if (!unit.slicedFor) return { colours, label: models.join(" or "), problem: null };
+  const label = printersLabel(models);
+  if (!unit.slicedFor) return { colours, label, problem: null };
 
-  const fitting = models.filter((m) => printerModelMatches(unit.slicedFor, m));
-  if (fitting.length) return { colours, label: fitting.join(" or "), problem: null };
+  const fitting = models.filter((m) => printerModelMatches(unit.slicedFor, m.model));
+  if (fitting.length) return { colours, label: printersLabel(fitting), problem: null };
+  // "the Snapmaker U1", but no article before a printer's own name
+  const target = models.some((m) => m.names.length) ? label : `the ${label}`;
   return {
     colours,
-    label: models.join(" or "),
-    problem: `${plural(colours)} go${colours === 1 ? "es" : ""} to the ${models.join(" or ")}, but the file is sliced for ${unit.slicedFor}`,
+    label,
+    problem: `${plural(colours)} go${colours === 1 ? "es" : ""} to ${target}, but the file is sliced for ${unit.slicedFor}`,
   };
 }

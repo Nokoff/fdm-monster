@@ -114,6 +114,19 @@ describe("colour routing", () => {
     expect(routeUnit({ filaments: filaments(3), slicedFor: "X1C" }, overlapping).label).toBe("Bambu Lab X1C");
   });
 
+  it("shows the printer's name first and its model in brackets", () => {
+    const named = [
+      { name: "Workshop", printerModel: "Snapmaker U1", minColours: 2, maxColours: 4 },
+      { name: "Office", printerModel: "Snapmaker U1", minColours: 2, maxColours: 4 },
+      { name: "Desk", printerModel: "Bambu Lab P1S", minColours: 1, maxColours: 1 },
+    ];
+    expect(routeUnit({ filaments: filaments(1) }, named).label).toBe("Desk (Bambu Lab P1S)");
+    expect(routeUnit({ filaments: filaments(3) }, named).label).toBe("Workshop or Office (Snapmaker U1)");
+    expect(routeUnit({ filaments: filaments(1), slicedFor: "Snapmaker U1" }, named).problem).toBe(
+      "1 colour goes to Desk (Bambu Lab P1S), but the file is sliced for Snapmaker U1",
+    );
+  });
+
   it("only suggests printers whose colour range covers the print", () => {
     const printers = farm.map((r, i) => printer(i + 1, r, r.printerModel === "Snapmaker U1" ? 4 : 9));
     const fits = (n: number, slicedFor: string) =>
