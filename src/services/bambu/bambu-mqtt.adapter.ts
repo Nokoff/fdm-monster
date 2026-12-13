@@ -11,6 +11,7 @@ import { SOCKET_STATE, SocketState } from "@/shared/dtos/socket-state.type";
 import { API_STATE, ApiState } from "@/shared/dtos/api-state.type";
 import { BambuType } from "@/services/printer-api.interface";
 import { WsMessage } from "@/services/octoprint/octoprint-websocket.adapter";
+import { FailedDependencyException } from "@/exceptions/failed-dependency.exception";
 
 export const bambuEvent = (event: string) => `bambu.${event}`;
 
@@ -36,6 +37,33 @@ export function mergeBambuState(
   return merged;
 }
 
+/** Bambu's error code for a control command it refuses because Developer Mode is off ("mqtt message verify failed"). */
+export const BAMBU_UNVERIFIED_COMMAND_CODE = 84033543;
+
+/** States in which a Bambu printer still has a job on the bed. */
+const BAMBU_ACTIVE_JOB_STATES = ["RUNNING", "PREPARE", "PAUSE", "SLICING"];
+
+export type BambuControlCommand = "pause" | "resume" | "stop";
+
+/**
+ * Reads the printer's reply to a control command: null when it accepted it,
+ * otherwise a sentence saying why it refused, for the person who pressed the button.
+ */
+export function bambuCommandRefusal(command: BambuControlCommand, reply: Record<string, any>): string | null {
+  const result = String(reply.result ?? "").toLowerCase();
+  const errCode = Number(reply.err_code ?? 0);
+  if ((result === "" || result === "success") && !errCode) return null;
+
+  const reason = String(reply.reason ?? "").trim();
+  if (errCode === BAMBU_UNVERIFIED_COMMAND_CODE || /verify failed/i.test(reason)) {
+    return `The printer refused to ${command}: it only takes commands from the farm manager with Developer Mode on (Settings → Network, with LAN Only Mode on).`;
+  }
+  const detail = [reason && reason.toLowerCase() !== result ? reason : "", errCode ? `code ${errCode}` : ""]
+    .filter(Boolean)
+    .join(", ");
+  return `The printer refused to ${command}${detail ? ` (${detail})` : ""}.`;
+}
+
 export class BambuMqttAdapter implements IWebsocketAdapter {
   protected readonly logger: LoggerService;
   private readonly settingsStore: SettingsStore;
@@ -57,6 +85,13 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
   private eventsAllowed = true;
   private sequenceIdCounter = 10;
   private isFirstMessage = true;
+  /** Control commands waiting for the printer's reply, by sequence id */
+  private readonly pendingReplies = new Map<
+    string,
+    { command: string; settle: (reply: Record<string, any> | null) => void }
+  >();
+  /** How long a control command waits for the printer to answer */
+  replyTimeoutMs = 8000;
 
   constructor(settingsStore: SettingsStore, loggerFactory: ILoggerFactory, eventEmitter2: EventEmitter2) {
     this.settingsStore = settingsStore;
@@ -358,30 +393,59 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
   }
 
   async pausePrint(): Promise<void> {
-    await this.sendCommand({
-      print: {
-        command: "pause",
-        sequence_id: this.sequenceIdCounter++,
-      },
-    });
+    await this.sendControlCommand("pause");
   }
 
   async resumePrint(): Promise<void> {
-    await this.sendCommand({
-      print: {
-        command: "resume",
-        sequence_id: this.sequenceIdCounter++,
-      },
-    });
+    await this.sendControlCommand("resume");
   }
 
   async stopPrint(): Promise<void> {
-    await this.sendCommand({
-      print: {
-        command: "stop",
-        sequence_id: this.sequenceIdCounter++,
-      },
+    await this.sendControlCommand("stop");
+  }
+
+  /**
+   * Sends pause, resume or stop and waits for the printer to answer on its report topic.
+   * Fails with the printer's reason when it refuses; a stop it never answers counts as
+   * failed while the printer still reports a job on the bed.
+   */
+  async sendControlCommand(command: BambuControlCommand): Promise<void> {
+    const sequenceId = String(this.sequenceIdCounter++);
+    const reply = new Promise<Record<string, any> | null>((resolve) => {
+      const timer = setTimeout(() => settle(null), this.replyTimeoutMs);
+      const settle = (answer: Record<string, any> | null) => {
+        clearTimeout(timer);
+        this.pendingReplies.delete(sequenceId);
+        resolve(answer);
+      };
+      this.pendingReplies.set(sequenceId, { command, settle });
     });
+
+    try {
+      await this.sendCommand({ print: { sequence_id: sequenceId, command, param: "" } });
+    } catch (error) {
+      this.pendingReplies.get(sequenceId)?.settle(null);
+      throw error;
+    }
+
+    const answer = await reply;
+    if (answer) {
+      const refusal = bambuCommandRefusal(command, answer);
+      if (refusal) {
+        this.logger.warn(`Printer refused '${command}': ${JSON.stringify(answer)}`);
+        throw new FailedDependencyException(refusal);
+      }
+      this.logger.log(`Printer accepted '${command}'`);
+      return;
+    }
+
+    const state = this.lastState?.gcode_state;
+    this.logger.warn(`No reply from the printer to '${command}' within ${this.replyTimeoutMs} ms (state ${state})`);
+    if (command === "stop" && state && BAMBU_ACTIVE_JOB_STATES.includes(state)) {
+      throw new FailedDependencyException(
+        "The printer did not answer the stop and is still printing. Check its connection, or stop it on the printer.",
+      );
+    }
   }
 
   async sendGcode(gcode: string): Promise<void> {
@@ -509,6 +573,8 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       const payload = JSON.parse(message.toString());
 
       if (topic.endsWith("/report") && payload.print) {
+        this.settleCommandReply(payload.print);
+
         // Farm fork: after the first full report the printer only sends changed fields, so merge them
         // into the last known state instead of replacing it (keeps gcode_state, targets, AMS, ...).
         this.lastState = mergeBambuState(this.lastState, payload.print) as PrintData;
@@ -535,7 +601,15 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
     }
   }
 
+  /** Hands a reply to the control command waiting for it, matched by command and sequence id. */
+  private settleCommandReply(print: Record<string, any>): void {
+    if (!print.command || print.command === "push_status" || print.sequence_id === undefined) return;
+    const pending = this.pendingReplies.get(String(print.sequence_id));
+    if (pending?.command === print.command) pending.settle(print);
+  }
+
   private cleanup(): void {
+    for (const pending of [...this.pendingReplies.values()]) pending.settle(null);
     if (this.mqttClient) {
       this.mqttClient.removeAllListeners();
       this.mqttClient = null;
