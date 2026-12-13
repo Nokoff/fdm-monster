@@ -32,9 +32,9 @@ export class ServerTasks {
     registerTask(DITokens.farmDispatchTask, TaskPresets.PERIODIC, 15 * 1000, false),
     // Farm fork: website orders (polls every HEARTFELT_POLL_SECONDS) and unit print tracking every 20 seconds
     registerTask(DITokens.heartfeltSyncTask, TaskPresets.PERIODIC, 20 * 1000, false),
-    // Farm fork: when switched on, restart and resume printers after a power cut, every 10 seconds
-    registerTask(DITokens.powerLossResumeTask, TaskPresets.PERIODIC, 10 * 1000, false),
-    // Farm fork: when switched on, resume prints paused by false tangle alerts on chosen toolheads, every 10 seconds
-    registerTask(DITokens.tangleResumeTask, TaskPresets.PERIODIC, 10 * 1000, false),
+    // Farm fork: when switched on, restart and resume printers after a power cut, every 2 seconds
+    registerTask(DITokens.powerLossResumeTask, TaskPresets.PERIODIC, 2000, false),
+    // Farm fork: when switched on, resume prints paused by false tangle alerts on chosen toolheads, every 2 seconds
+    registerTask(DITokens.tangleResumeTask, TaskPresets.PERIODIC, 2000, false),
   ];
 }

@@ -12,6 +12,10 @@ import { LiveStatusService } from "@/services/farm/live-status.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
 import { DefectDetectionService } from "@/services/farm/defect-detection.service";
+import { FilamentUnloader } from "@/services/farm/filament-unload";
+import { PrinterCache } from "@/state/printer.cache";
+import { MoonrakerType } from "@/services/printer-api.interface";
+import { BadRequestException } from "@/exceptions/runtime.exceptions";
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const bedClearSchema = z.object({ clear: z.boolean(), reason: z.string().trim().max(200).optional() });
@@ -21,7 +25,10 @@ const settingsSchema = z.object({
   maxColours: z.number().int().min(1).max(64).nullable().optional(),
   printerModel: z.string().trim().max(120).nullable().optional(),
 });
-const powerLossSchema = z.object({ enabled: z.boolean() });
+const autoResumeSchema = z
+  .object({ enabled: z.boolean().optional(), delaySeconds: z.number().int().min(0).max(600).optional() })
+  .refine((v) => v.enabled !== undefined || v.delaySeconds !== undefined, "Send enabled or delaySeconds");
+const unloadSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).min(1).max(16) });
 const tangleExtrudersSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).max(16) });
 const defectDetectionSchema = z
   .object({ enabled: z.boolean().optional(), spaghetti: z.boolean().optional(), bedCheck: z.boolean().optional() })
@@ -69,7 +76,10 @@ export class FarmController {
     private readonly powerLossResumeService: PowerLossResumeService,
     private readonly tangleResumeService: TangleResumeService,
     private readonly defectDetectionService: DefectDetectionService,
+    private readonly printerCache: PrinterCache,
   ) {}
+
+  private readonly unloader = new FilamentUnloader();
 
   // ---- live dashboard ---------------------------------------------------------------------------
 
@@ -88,6 +98,27 @@ export class FarmController {
     res.send(body);
   }
 
+  /** Live page: unload the toolheads whose spools the next print swaps (Klipper printers, e.g. the Snapmaker U1) */
+  @POST()
+  @route("/live/:id/unload")
+  async unloadFilaments(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    const { extruders } = await validateInput(req.body, unloadSchema);
+    const printer = await this.printerCache.getCachedPrinterOrThrowAsync(id);
+    if (printer.printerType !== MoonrakerType) {
+      throw new BadRequestException(
+        `${printer.name} cannot unload from here: only Klipper printers (Snapmaker U1) can`,
+      );
+    }
+    const login = await this.printerCache.getLoginDtoAsync(id);
+    res.send(
+      await this.unloader.unload(
+        { printerId: id, name: printer.name, printerURL: login.printerURL, apiKey: login.apiKey },
+        extruders,
+      ),
+    );
+  }
+
   /** Live page switch: restart Klipper and resume the saved print after a power cut */
   @GET()
   @route("/live/power-loss-resume")
@@ -98,8 +129,8 @@ export class FarmController {
   @PUT()
   @route("/live/power-loss-resume")
   async setPowerLossResume(req: Request, res: Response) {
-    const { enabled } = await validateInput(req.body, powerLossSchema);
-    res.send(await this.powerLossResumeService.setEnabled(enabled));
+    const input = await validateInput(req.body, autoResumeSchema);
+    res.send(await this.powerLossResumeService.update(input));
   }
 
   /** Live page switch: resume prints paused by false filament tangle alerts on chosen toolheads */
@@ -112,8 +143,8 @@ export class FarmController {
   @PUT()
   @route("/live/tangle-resume")
   async setTangleResume(req: Request, res: Response) {
-    const { enabled } = await validateInput(req.body, powerLossSchema);
-    res.send(await this.tangleResumeService.setEnabled("tangle", enabled));
+    const input = await validateInput(req.body, autoResumeSchema);
+    res.send(await this.tangleResumeService.update("tangle", input));
   }
 
   @PUT()
@@ -134,8 +165,8 @@ export class FarmController {
   @PUT()
   @route("/live/feeder-resume")
   async setFeederResume(req: Request, res: Response) {
-    const { enabled } = await validateInput(req.body, powerLossSchema);
-    res.send(await this.tangleResumeService.setEnabled("feeder", enabled));
+    const input = await validateInput(req.body, autoResumeSchema);
+    res.send(await this.tangleResumeService.update("feeder", input));
   }
 
   @PUT()

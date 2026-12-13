@@ -46,6 +46,7 @@ import { FarmLiveSettings } from "@/entities/farm-live-settings.entity";
 import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-AddFarmLiveSettings";
 import { AddGuestPageAccess1796400000012 } from "@/migrations/1796400000012-AddGuestPageAccess";
 import { AddFeederAutoResume1796400000013 } from "@/migrations/1796400000013-AddFeederAutoResume";
+import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-AddAutoResumeDelays";
 import { AddTangleAutoResume1796400000010 } from "@/migrations/1796400000010-AddTangleAutoResume";
 import { AddPrinterColourRange1796400000010 } from "@/migrations/1796400000010-AddPrinterColourRange";
 import { AddHeartfeltSentTo1796400000011 } from "@/migrations/1796400000011-AddHeartfeltSentTo";
@@ -116,6 +117,7 @@ export const AppDataSource = new DataSource({
     AddHeartfeltSentTo1796400000011,
     AddGuestPageAccess1796400000012,
     AddFeederAutoResume1796400000013,
+    AddAutoResumeDelays1796400000014,
   ],
   subscribers: [],
 });

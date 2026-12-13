@@ -9,6 +9,8 @@ import { type PowerLossEvent, PowerLossResumer } from "./power-loss-resume";
 
 export interface PowerLossResumeStatus {
   enabled: boolean;
+  /** Seconds to wait before acting */
+  delaySeconds: number;
   /** Most recent actions, newest first */
   events: PowerLossEvent[];
 }
@@ -21,6 +23,8 @@ export class PowerLossResumeService {
   private readonly settingsRepository: Repository<FarmLiveSettings>;
   private readonly events: PowerLossEvent[] = [];
   private readonly lastError = new Map<number, string>();
+  /** Printers still being checked, so a slow one is not checked (or resumed) twice */
+  private readonly checking = new Set<number>();
   resumer = new PowerLossResumer();
 
   constructor(
@@ -46,45 +50,60 @@ export class PowerLossResumeService {
 
   async getStatus(): Promise<PowerLossResumeStatus> {
     const settings = await this.getSettings();
-    return { enabled: settings.powerLossAutoResume, events: [...this.events] };
+    return {
+      enabled: settings.powerLossAutoResume,
+      delaySeconds: settings.powerLossDelaySeconds,
+      events: [...this.events],
+    };
   }
 
-  async setEnabled(enabled: boolean): Promise<PowerLossResumeStatus> {
-    await this.updateSettings({ powerLossAutoResume: enabled });
-    this.logger.log(`Auto-resume after power loss switched ${enabled ? "on" : "off"}`);
+  async update(input: { enabled?: boolean; delaySeconds?: number }): Promise<PowerLossResumeStatus> {
+    const { enabled, delaySeconds } = input;
+    if (enabled !== undefined) {
+      await this.updateSettings({ powerLossAutoResume: enabled });
+      this.logger.log(`Auto-resume after power loss switched ${enabled ? "on" : "off"}`);
+    }
+    if (delaySeconds !== undefined) {
+      await this.updateSettings({ powerLossDelaySeconds: delaySeconds });
+      this.logger.log(`Auto-resume after power loss now waits ${delaySeconds} s`);
+    }
     return this.getStatus();
   }
 
   /** Called by the periodic task: checks every enabled Moonraker printer when the switch is on. */
   async checkAll(): Promise<PowerLossEvent[]> {
-    if (!(await this.getSettings()).powerLossAutoResume) return [];
+    const settings = await this.getSettings();
+    if (!settings.powerLossAutoResume) return [];
     const printers = (await this.printerCache.listCachedPrinters(true)).filter(
-      (p) => p.enabled && p.printerType === MoonrakerType,
+      (p) => p.enabled && p.printerType === MoonrakerType && !this.checking.has(p.id),
     );
     const done: PowerLossEvent[] = [];
-    for (const printer of printers) {
-      try {
-        const login = await this.printerCache.getLoginDtoAsync(printer.id);
-        const event = await this.resumer.check({
-          printerId: printer.id,
-          name: printer.name,
-          printerURL: login.printerURL,
-          apiKey: login.apiKey,
-        });
-        this.lastError.delete(printer.id);
-        if (event) {
-          this.record(event);
-          done.push(event);
+    await Promise.all(
+      printers.map(async (printer) => {
+        this.checking.add(printer.id);
+        try {
+          const login = await this.printerCache.getLoginDtoAsync(printer.id);
+          const event = await this.resumer.check(
+            { printerId: printer.id, name: printer.name, printerURL: login.printerURL, apiKey: login.apiKey },
+            settings.powerLossDelaySeconds * 1000,
+          );
+          this.lastError.delete(printer.id);
+          if (event) {
+            this.record(event);
+            done.push(event);
+          }
+        } catch (e) {
+          // Offline printers are normal while the power is out: log each distinct error once
+          const message = (e as Error).message;
+          if (this.lastError.get(printer.id) !== message) {
+            this.logger.debug(`Power-loss check for ${printer.name} failed: ${message}`);
+            this.lastError.set(printer.id, message);
+          }
+        } finally {
+          this.checking.delete(printer.id);
         }
-      } catch (e) {
-        // Offline printers are normal while the power is out: log each distinct error once
-        const message = (e as Error).message;
-        if (this.lastError.get(printer.id) !== message) {
-          this.logger.debug(`Power-loss check for ${printer.name} failed: ${message}`);
-          this.lastError.set(printer.id, message);
-        }
-      }
-    }
+      }),
+    );
     return done;
   }
 

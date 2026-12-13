@@ -18,6 +18,16 @@ export class FarmLiveSettings {
   @Column({ default: false })
   feederAutoResume: boolean;
 
+  /** Seconds each auto-resume waits before it acts */
+  @Column({ default: 20 })
+  powerLossDelaySeconds: number;
+
+  @Column({ default: 15 })
+  tangleDelaySeconds: number;
+
+  @Column({ default: 15 })
+  feederDelaySeconds: number;
+
   /** Guest access level per page (GuestPageAccess); null means the defaults (Live view only) */
   @Column({ type: "simple-json", nullable: true })
   guestPageAccess: Record<string, string> | null;

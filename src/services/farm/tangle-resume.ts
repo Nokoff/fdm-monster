@@ -168,7 +168,11 @@ export class TangleResumer {
    * Checks one printer; `choice` holds, per kind of alert, the toolhead indexes whose alerts may be resumed. A kind
    * that is switched off is left out, so its pauses are left for a person.
    */
-  async check(target: MoonrakerTarget, choice: ResumeChoice): Promise<TangleEvent | null> {
+  async check(
+    target: MoonrakerTarget,
+    choice: ResumeChoice,
+    graceMs: Partial<Record<AlertKind, number>> = {},
+  ): Promise<TangleEvent | null> {
     if (!Object.values(choice).some((list) => list?.length)) return null;
     const id = target.printerId;
     const status = (await this.getJson(target, "/printer/objects/query?print_stats=state&virtual_sdcard=progress"))
@@ -186,7 +190,7 @@ export class TangleResumer {
     }
 
     const now = this.now();
-    if (now - pause.time * 1000 < this.opts.graceMs) return null;
+    if (now - pause.time * 1000 < (graceMs[pause.kind] ?? this.opts.graceMs)) return null;
 
     const recent = (this.resumes.get(id) ?? []).filter((t) => t > now - 3600_000);
     this.resumes.set(id, recent);

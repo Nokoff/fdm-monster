@@ -42,6 +42,29 @@ export interface SuggestionUnit {
   unsliced?: boolean;
 }
 
+export interface FilamentWant {
+  color: string;
+  type: string | null;
+  paletteName: string | null;
+}
+
+/** One of the printer's filament slots, and what the print needs in it */
+export interface SlotPlan {
+  /** e.g. "T0", "AMS 1·2" */
+  label: string;
+  /** What is loaded now; null when empty or unknown */
+  color: string | null;
+  type: string | null;
+  loaded: boolean;
+  /**
+   * keep: holds a colour the print uses. swap: load `want` here (unloading what is there first, if anything).
+   * free: the print does not use it.
+   */
+  action: "keep" | "swap" | "free";
+  /** The print's colour for this slot: the one it keeps, or the one to load */
+  want: FilamentWant | null;
+}
+
 export interface PrinterSuggestion {
   printerId: number;
   name: string;
@@ -53,7 +76,13 @@ export interface PrinterSuggestion {
   neededColours: number;
   /** How many colours the print uses (the file's, or the website's count); 0 when unknown */
   colours: number;
-  missing: { color: string; type: string | null; paletteName: string | null }[];
+  missing: FilamentWant[];
+  /** The printer's slots and the colour each needs for this print; empty when the print's colours are not known */
+  slots: SlotPlan[];
+  /** The colours the print uses, as its file lists them */
+  modelColours: FilamentWant[];
+  /** False when the file lists more colours than the print uses (an unsliced project): no swaps are worked out */
+  coloursChecked: boolean;
   reasons: string[];
   score: number;
 }
@@ -90,7 +119,10 @@ export interface NextPrintSuggestion {
   neededColours: number;
   /** How many colours the print uses (the file's, or the website's count); 0 when unknown */
   colours: number;
-  missing: { color: string; type: string | null; paletteName: string | null }[];
+  missing: FilamentWant[];
+  slots: SlotPlan[];
+  modelColours: FilamentWant[];
+  coloursChecked: boolean;
 }
 
 const BUSY = ["printing", "paused"];
@@ -153,6 +185,9 @@ export function assignNextPrints(
       neededColours: fit.neededColours,
       colours: fit.colours,
       missing: fit.missing,
+      slots: fit.slots,
+      modelColours: fit.modelColours,
+      coloursChecked: fit.coloursChecked,
     };
   }
 }
@@ -216,13 +251,8 @@ export function suggestPrinters(
       const missing: PrinterSuggestion["missing"] = [];
       let matched = 0;
       for (const f of distinct) {
-        const hit = loaded.some((l) => {
-          const d = colourDistance(f.color!, l.color!);
-          const typeOk = !f.type || !l.type || f.type.split(/[-\s]/)[0] === l.type.split(/[-\s]/)[0];
-          return d !== null && d <= COLOUR_MATCH_DISTANCE && typeOk;
-        });
-        if (hit) matched++;
-        else missing.push({ color: f.color!, type: f.type, paletteName: nearestPaletteName(f.color, palette) });
+        if (loaded.some((l) => spoolDistance(f, l) !== null)) matched++;
+        else missing.push(want(f, palette));
       }
       if (distinct.length) {
         if (!missing.length) reasons.push(`All ${distinct.length} colour${distinct.length > 1 ? "s" : ""} loaded`);
@@ -276,9 +306,81 @@ export function suggestPrinters(
         neededColours: distinct.length,
         colours,
         missing,
+        slots: distinct.length ? planSlots(p.loaded, distinct, palette) : [],
+        modelColours: (distinct.length ? distinct : inFile).map((f) => want(f, palette)),
+        coloursChecked: !!distinct.length,
         reasons,
         score,
       };
     })
     .sort((a, b) => a.score - b.score);
+}
+
+function want(
+  f: { color: string | null; type: string | null },
+  palette: { name: string; hex: string }[],
+): FilamentWant {
+  return { color: f.color!, type: f.type, paletteName: nearestPaletteName(f.color, palette) };
+}
+
+/** How far a loaded spool is from a colour the print needs, or null when it does not match (colour or material) */
+function spoolDistance(
+  f: { color: string | null; type: string | null },
+  l: { color: string | null; type: string | null },
+) {
+  if (!f.color || !l.color) return null;
+  const d = colourDistance(f.color, l.color);
+  const typeOk = !f.type || !l.type || f.type.split(/[-\s]/)[0] === l.type.split(/[-\s]/)[0];
+  return d !== null && d <= COLOUR_MATCH_DISTANCE && typeOk ? d : null;
+}
+
+/**
+ * Farm fork: which of the printer's slots keep their spool, and where each missing colour goes. Every colour the print
+ * uses that is loaded keeps its closest spool. Missing colours go into empty slots first, then into slots holding a
+ * spool the print does not use, in slot order, so the fewest spools come out.
+ */
+export function planSlots(
+  slots: SuggestionPrinter["loaded"],
+  needed: { color: string | null; type: string | null }[],
+  palette: { name: string; hex: string }[] = [],
+): SlotPlan[] {
+  const plan: SlotPlan[] = slots.map((l) => ({
+    label: l.label,
+    color: l.loaded ? l.color : null,
+    type: l.loaded ? l.type : null,
+    loaded: l.loaded && !!l.color,
+    action: "free",
+    want: null,
+  }));
+  const unplaced: typeof needed = [];
+  for (const f of needed) {
+    let best: SlotPlan | null = null;
+    let bestD = Infinity;
+    for (const s of plan) {
+      if (!s.loaded) continue;
+      const d = spoolDistance(f, s);
+      // A spool already kept for another colour can still serve this one (two near-identical colours)
+      if (d !== null && (d < bestD || (d === bestD && best?.action === "keep" && s.action === "free"))) {
+        best = s;
+        bestD = d;
+      }
+    }
+    if (!best) {
+      unplaced.push(f);
+      continue;
+    }
+    best.action = "keep";
+    best.want ??= want(f, palette);
+  }
+  const open = [
+    ...plan.filter((s) => s.action === "free" && !s.loaded),
+    ...plan.filter((s) => s.action === "free" && s.loaded),
+  ];
+  for (const f of unplaced) {
+    const s = open.shift();
+    if (!s) break;
+    s.action = "swap";
+    s.want = want(f, palette);
+  }
+  return plan;
 }

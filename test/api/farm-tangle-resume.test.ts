@@ -247,6 +247,27 @@ describe("Live tangle auto-resume switch", () => {
     expect((await request.put(route).send({ enabled: false }).expect(200)).body.enabled).toBe(false);
   });
 
+  it("stores how long each auto-resume waits", async () => {
+    const live = `${AppConstants.apiRoute}/farm/live`;
+    const delayOf = async (kind: string) => (await request.get(`${live}/${kind}`).expect(200)).body.delaySeconds;
+    expect(await delayOf("power-loss-resume")).toBe(20);
+    expect(await delayOf("tangle-resume")).toBe(15);
+
+    expect((await request.put(route).send({ delaySeconds: 5 }).expect(200)).body).toMatchObject({
+      enabled: false,
+      delaySeconds: 5,
+    });
+    await request.put(`${live}/feeder-resume`).send({ delaySeconds: 0 }).expect(200);
+    await request.put(`${live}/power-loss-resume`).send({ delaySeconds: 8 }).expect(200);
+    expect(await delayOf("tangle-resume")).toBe(5);
+    expect(await delayOf("feeder-resume")).toBe(0);
+    expect(await delayOf("power-loss-resume")).toBe(8);
+
+    await request.put(route).send({ delaySeconds: -1 }).expect(400);
+    await request.put(route).send({ delaySeconds: 601 }).expect(400);
+    await request.put(route).send({}).expect(400);
+  });
+
   it("keeps the feeder switch and its toolheads apart from the tangle ones", async () => {
     const feeder = `${AppConstants.apiRoute}/farm/live/feeder-resume`;
     expect((await request.get(feeder).expect(200)).body).toMatchObject({ enabled: false });

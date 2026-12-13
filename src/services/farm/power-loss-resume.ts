@@ -78,22 +78,27 @@ export class PowerLossResumer {
   }
 
   /** Checks one printer and acts if needed. Returns what it did, or null when nothing was needed. */
-  async check(target: MoonrakerTarget): Promise<PowerLossEvent | null> {
+  async check(target: MoonrakerTarget, graceMs = this.opts.graceMs): Promise<PowerLossEvent | null> {
     const info = await this.getJson(target, "/printer/info");
     const state: string = info?.state ?? "unknown";
     const message: string = info?.state_message ?? "";
 
     if (state === "shutdown" || state === "error") {
-      return this.handleDown(target, state, message);
+      return this.handleDown(target, state, message, graceMs);
     }
     if (state === "ready") {
       this.incidents.delete(target.printerId);
-      return this.handleReady(target);
+      return this.handleReady(target, graceMs);
     }
     return null; // startup: wait
   }
 
-  private async handleDown(target: MoonrakerTarget, state: string, message: string): Promise<PowerLossEvent | null> {
+  private async handleDown(
+    target: MoonrakerTarget,
+    state: string,
+    message: string,
+    graceMs: number,
+  ): Promise<PowerLossEvent | null> {
     const id = target.printerId;
     const incident = this.incidents.get(id);
     const isPowerLoss = POWER_LOSS_RE.test(message);
@@ -106,7 +111,7 @@ export class PowerLossResumer {
     const current = incident ?? { firstSeen: now, restarts: 0, lastRestart: 0, gaveUp: false, restartedByUs: false };
     this.incidents.set(id, current);
 
-    if (now - current.firstSeen < this.opts.graceMs) return null;
+    if (now - current.firstSeen < graceMs) return null;
     if (current.gaveUp) return null;
     if (current.restarts >= this.opts.maxRestarts) {
       current.gaveUp = true;
@@ -129,7 +134,7 @@ export class PowerLossResumer {
     );
   }
 
-  private async handleReady(target: MoonrakerTarget): Promise<PowerLossEvent | null> {
+  private async handleReady(target: MoonrakerTarget, graceMs: number): Promise<PowerLossEvent | null> {
     const id = target.printerId;
     const status = (
       await this.getJson(target, "/printer/objects/query?virtual_sdcard=pl_env_valid&print_stats=state,filename")
@@ -144,7 +149,7 @@ export class PowerLossResumer {
     const now = this.now();
     const seen = this.restoreSeen.get(id) ?? now;
     this.restoreSeen.set(id, seen);
-    if (now - seen < this.opts.graceMs) return null;
+    if (now - seen < graceMs) return null;
     const last = this.lastRestore.get(id);
     if (last && now - last < this.opts.restoreCooldownMs) return null;
 

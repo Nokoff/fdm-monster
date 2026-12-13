@@ -153,7 +153,7 @@ describe("Live power-loss auto-resume switch", () => {
   });
 
   it("is off by default and can be switched on and off", async () => {
-    expect((await request.get(route).expect(200)).body).toEqual({ enabled: false, events: [] });
+    expect((await request.get(route).expect(200)).body).toEqual({ enabled: false, delaySeconds: 20, events: [] });
     expect((await request.put(route).send({ enabled: true }).expect(200)).body.enabled).toBe(true);
     expect((await request.get(route).expect(200)).body.enabled).toBe(true);
     expect((await request.put(route).send({ enabled: false }).expect(200)).body.enabled).toBe(false);

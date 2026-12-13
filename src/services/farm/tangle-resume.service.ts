@@ -18,6 +18,8 @@ export interface TanglePrinterSetting {
 
 export interface TangleResumeStatus {
   enabled: boolean;
+  /** Seconds to wait after the pause before resuming */
+  delaySeconds: number;
   printers: TanglePrinterSetting[];
   /** Most recent actions, newest first (both kinds of alert) */
   events: TangleEvent[];
@@ -31,11 +33,22 @@ const KINDS: Record<
   {
     switch: "tangleAutoResume" | "feederAutoResume";
     heads: "tangleResumeExtruders" | "feederResumeExtruders";
+    delay: "tangleDelaySeconds" | "feederDelaySeconds";
     name: string;
   }
 > = {
-  tangle: { switch: "tangleAutoResume", heads: "tangleResumeExtruders", name: "tangle alerts" },
-  feeder: { switch: "feederAutoResume", heads: "feederResumeExtruders", name: "feeder wheel speed faults" },
+  tangle: {
+    switch: "tangleAutoResume",
+    heads: "tangleResumeExtruders",
+    delay: "tangleDelaySeconds",
+    name: "tangle alerts",
+  },
+  feeder: {
+    switch: "feederAutoResume",
+    heads: "feederResumeExtruders",
+    delay: "feederDelaySeconds",
+    name: "feeder wheel speed faults",
+  },
 };
 
 export function parseExtruders(value: string | null | undefined): number[] {
@@ -59,6 +72,8 @@ export class TangleResumeService {
   private readonly stateRepository: Repository<PrinterFarmState>;
   private readonly events: TangleEvent[] = [];
   private readonly lastError = new Map<number, string>();
+  /** Printers still being checked, so a slow one is not checked (or resumed) twice */
+  private readonly checking = new Set<number>();
   resumer = new TangleResumer();
 
   constructor(
@@ -78,6 +93,7 @@ export class TangleResumeService {
     const states = new Map((await this.stateRepository.find()).map((s) => [s.printerId, s]));
     return {
       enabled: settings[k.switch],
+      delaySeconds: settings[k.delay],
       printers: printers.map((p) => ({
         printerId: p.id,
         name: p.name,
@@ -87,10 +103,17 @@ export class TangleResumeService {
     };
   }
 
-  async setEnabled(kind: AlertKind, enabled: boolean): Promise<TangleResumeStatus> {
+  async update(kind: AlertKind, input: { enabled?: boolean; delaySeconds?: number }): Promise<TangleResumeStatus> {
     const k = KINDS[kind];
-    await this.powerLossResumeService.updateSettings({ [k.switch]: enabled });
-    this.logger.log(`Auto-resume of ${k.name} switched ${enabled ? "on" : "off"}`);
+    const { enabled, delaySeconds } = input;
+    if (enabled !== undefined) {
+      await this.powerLossResumeService.updateSettings({ [k.switch]: enabled });
+      this.logger.log(`Auto-resume of ${k.name} switched ${enabled ? "on" : "off"}`);
+    }
+    if (delaySeconds !== undefined) {
+      await this.powerLossResumeService.updateSettings({ [k.delay]: delaySeconds });
+      this.logger.log(`Auto-resume of ${k.name} now waits ${delaySeconds} s`);
+    }
     return this.getStatus(kind);
   }
 
@@ -128,29 +151,39 @@ export class TangleResumeService {
         .filter((p) => p.enabled && p.printerType === MoonrakerType)
         .map((p) => [p.id, p]),
     );
+    const graceMs = {
+      tangle: settings.tangleDelaySeconds * 1000,
+      feeder: settings.feederDelaySeconds * 1000,
+    };
     const done: TangleEvent[] = [];
-    for (const { printerId, choice } of withHeads) {
-      const printer = printers.get(printerId);
-      if (!printer) continue;
-      try {
-        const login = await this.printerCache.getLoginDtoAsync(printer.id);
-        const event = await this.resumer.check(
-          { printerId: printer.id, name: printer.name, printerURL: login.printerURL, apiKey: login.apiKey },
-          choice,
-        );
-        this.lastError.delete(printer.id);
-        if (event) {
-          this.record(event);
-          done.push(event);
+    await Promise.all(
+      withHeads.map(async ({ printerId, choice }) => {
+        const printer = printers.get(printerId);
+        if (!printer || this.checking.has(printerId)) return;
+        this.checking.add(printerId);
+        try {
+          const login = await this.printerCache.getLoginDtoAsync(printer.id);
+          const event = await this.resumer.check(
+            { printerId: printer.id, name: printer.name, printerURL: login.printerURL, apiKey: login.apiKey },
+            choice,
+            graceMs,
+          );
+          this.lastError.delete(printer.id);
+          if (event) {
+            this.record(event);
+            done.push(event);
+          }
+        } catch (e) {
+          const message = (e as Error).message;
+          if (this.lastError.get(printer.id) !== message) {
+            this.logger.debug(`Auto-resume check for ${printer.name} failed: ${message}`);
+            this.lastError.set(printer.id, message);
+          }
+        } finally {
+          this.checking.delete(printerId);
         }
-      } catch (e) {
-        const message = (e as Error).message;
-        if (this.lastError.get(printer.id) !== message) {
-          this.logger.debug(`Auto-resume check for ${printer.name} failed: ${message}`);
-          this.lastError.set(printer.id, message);
-        }
-      }
-    }
+      }),
+    );
     return done;
   }
 
