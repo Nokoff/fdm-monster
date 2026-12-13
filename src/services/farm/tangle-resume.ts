@@ -9,6 +9,7 @@ import type { MoonrakerTarget } from "./power-loss-resume";
  *  - Only acts when the printer is paused AND the latest "// Pausing..." in the console came within 30 s of a
  *    tangle alert for one of the chosen toolheads. Any other pause (manual, runout, error) is left alone, and
  *    reported once as "left".
+ *  - A resume the printer could not carry out counts as a new pause, caused by the alert logged with the failure.
  *  - Waits a grace period after the pause, so a person can step in.
  *  - Stops resuming a printer that pauses too often (possibly a real tangle) and reports it once.
  */
@@ -41,6 +42,10 @@ const DEFAULTS: TangleResumeOptions = {
 
 const PAUSING_RE = /\/\/ Pausing\.\.\./;
 const RESUMING_RE = /\/\/ Resuming\.\.\./;
+/** The U1 could not carry out a resume: it stays paused, without logging "Pausing..." again */
+const RESUME_FAILED_RE = /\/\/ !! Resumes error!/;
+/** The fault that made a resume fail is logged just after "Resumes error!" (in the same second) */
+const FAILURE_WINDOW_S = 5;
 /**
  * Console messages that pause a print and that an operator can mark as false on a toolhead: a filament tangle alert,
  * and the U1 feeder's "extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!" (an abnormal
@@ -100,11 +105,30 @@ export interface PauseInfo {
   alert: TangleAlert | null;
 }
 
-/** Finds the latest pause in the console and whether a tangle alert caused it. */
+const toAlert = (match: NonNullable<ReturnType<typeof matchAlert>>, message: string, secondsBefore: number) => ({
+  ...match,
+  secondsBefore,
+  message: message.replace(/^(\/\/|!!)\s*/, "").trim(),
+});
+
+/** The alert logged straight after a failed resume, which is why the print is still paused */
+function alertAfterFailure(store: GcodeLine[], failureIdx: number): TangleAlert | null {
+  for (const g of store.slice(failureIdx + 1)) {
+    if (g.time - store[failureIdx].time > FAILURE_WINDOW_S || RESUMING_RE.test(g.message)) break;
+    const match = matchAlert(g.message);
+    if (match) return toAlert(match, g.message, 0);
+  }
+  return null;
+}
+
+/**
+ * Finds the latest pause in the console (a failed resume counts as one) and whether a tangle alert or feeder
+ * fault caused it.
+ */
 export function lastPause(store: GcodeLine[]): PauseInfo | null {
   let pauseIdx = -1;
   for (let i = store.length - 1; i >= 0; i--) {
-    if (PAUSING_RE.test(store[i].message)) {
+    if (PAUSING_RE.test(store[i].message) || RESUME_FAILED_RE.test(store[i].message)) {
       pauseIdx = i;
       break;
     }
@@ -113,8 +137,8 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
   const pause = store[pauseIdx];
   const resumedAfter = store.slice(pauseIdx + 1).some((g) => RESUMING_RE.test(g.message));
 
-  let alert: TangleAlert | null = null;
-  for (let i = pauseIdx - 1; i >= 0; i--) {
+  let alert = RESUME_FAILED_RE.test(pause.message) ? alertAfterFailure(store, pauseIdx) : null;
+  for (let i = pauseIdx - 1; !alert && i >= 0; i--) {
     const g = store[i];
     const secondsBefore = pause.time - g.time;
     if (secondsBefore > NEAR_WINDOW_S) break;
@@ -122,7 +146,7 @@ export function lastPause(store: GcodeLine[]): PauseInfo | null {
     if (PAUSING_RE.test(g.message) || RESUMING_RE.test(g.message)) break;
     const match = matchAlert(g.message);
     if (match) {
-      alert = { ...match, secondsBefore, message: g.message.replace(/^\/\/\s*/, "").trim() };
+      alert = toAlert(match, g.message, secondsBefore);
       break;
     }
   }

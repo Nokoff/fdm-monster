@@ -128,6 +128,48 @@ describe("TangleResumer", () => {
     expect(notChosen.posts).toEqual([]);
   });
 
+  it("tries again when the printer could not carry out the resume", async () => {
+    // Seen on a U1: the resume failed on the same fault, with no second "Pausing..."
+    const fault = "!! extruder[2]: state: load_feeding, error: wheel_speed!raw msg:logic error!";
+    const paused = [
+      { message: fault, time: PAUSE_AT },
+      { message: "// Pausing...", time: PAUSE_AT },
+    ];
+    const { printer, posts, http } = fakeMoonraker(paused);
+    const resumer = new TangleResumer({ graceMs: 15_000 }, now, http);
+    clock = (PAUSE_AT + 16) * 1000;
+    expect((await resumer.check(target, { feeder: [2] }))?.action).toBe("resume");
+
+    const failed = [
+      ...paused,
+      { message: "// Resuming...", time: PAUSE_AT + 47 },
+      { message: "// !! Resumes error!", time: PAUSE_AT + 79 },
+      { message: "// Success: Set action code IDLE", time: PAUSE_AT + 79 },
+      { message: fault, time: PAUSE_AT + 79 },
+    ];
+    printer.store = failed;
+    expect(lastPause(failed)).toMatchObject({
+      time: PAUSE_AT + 79,
+      resumedAfter: false,
+      extruder: 2,
+      cause: "extruder[2]: state: load_feeding, error: wheel_speed!raw msg:logic error!",
+    });
+    clock = (PAUSE_AT + 84) * 1000;
+    expect(await resumer.check(target, { feeder: [2] })).toBeNull(); // the wait starts again
+    clock = (PAUSE_AT + 95) * 1000;
+    expect((await resumer.check(target, { feeder: [2] }))?.action).toBe("resume");
+    expect(posts).toHaveLength(2);
+
+    // A resume that fails for some other reason is left alone
+    const other = fakeMoonraker([
+      ...paused,
+      { message: "// Resuming...", time: PAUSE_AT + 47 },
+      { message: "// !! Resumes error!", time: PAUSE_AT + 79 },
+    ]);
+    expect((await new TangleResumer({}, now, other.http).check(target, { feeder: [2] }))?.action).toBe("left");
+    expect(other.posts).toEqual([]);
+  });
+
   it("keeps the tangle and feeder choices apart", async () => {
     const feederStore = [
       { message: "// extruder[3]: state: load_feeding, error: wheel_speed!raw msg:logic error!", time: PAUSE_AT - 2 },
