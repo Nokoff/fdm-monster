@@ -12,6 +12,28 @@ export function nearestPaletteName(color: string | null, palette: { name: string
 }
 
 /**
+ * A spool's colour is often set by hand on the printer as a plain colour (#000000 for any black), so it can sit well
+ * away from the website palette's own shade (Matte Black #3B4143 is 17.9 from #000000). Within this distance a colour
+ * snaps to its nearest palette colour, and two colours that snap to the same one count as the same filament.
+ */
+export const PALETTE_SNAP_DISTANCE = 25;
+
+/** The palette colour nearest to `color`, within PALETTE_SNAP_DISTANCE; null when none is that close */
+export function snapToPalette<T extends { name: string; hex: string }>(
+  color: string | null,
+  palette: T[],
+  max = PALETTE_SNAP_DISTANCE,
+): T | null {
+  if (!color) return null;
+  let best: { p: T; d: number } | null = null;
+  for (const p of palette) {
+    const d = colourDistance(color, p.hex);
+    if (d !== null && (!best || d < best.d)) best = { p, d };
+  }
+  return best && best.d <= max ? best.p : null;
+}
+
+/**
  * CIEDE2000 ΔE: about 1 is a just-noticeable difference. 9 lets near shades of one filament match (a tan sliced as
  * #D6AD92 against a loaded #F5C49A is 7.5) while keeping white and beige (10.7) or cream and peach (12.4) apart.
  * The older CIE76 formula overstated differences between light, warm colours, so near shades asked for a swap.

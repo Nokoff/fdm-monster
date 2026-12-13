@@ -30,6 +30,24 @@ describe("planSlots", () => {
     expect(plan[1]).toMatchObject({ loaded: false, want: { color: "#1E88E5" } });
   });
 
+  it("keeps a spool whose colour snaps to the same palette colour", () => {
+    const palette = [
+      { name: "Matte Black", hex: "#3B4143" },
+      { name: "Matte Grey", hex: "#B8CAD1" },
+      { name: "Blue", hex: "#446385" },
+    ];
+    const plan = planSlots([slot("T0", "#000000"), slot("T1", "#2D9E59")], [need("#3B4143", "PLA-MATTE")], palette);
+    expect(plan.map((s) => s.action)).toEqual(["keep", "free"]);
+    expect(plan[0]).toMatchObject({ paletteName: "Matte Black", want: { paletteName: "Matte Black" } });
+    // Without the palette the two blacks are too far apart (17.9) to count as one
+    expect(planSlots([slot("T0", "#000000")], [need("#3B4143")]).map((s) => s.action)).toEqual(["swap"]);
+  });
+
+  it("does not snap a colour far from every palette colour", () => {
+    const plan = planSlots([slot("T0", "#FFFF00")], [need("#3B4143")], [{ name: "Matte Black", hex: "#3B4143" }]);
+    expect(plan[0]).toMatchObject({ action: "swap", paletteName: null });
+  });
+
   it("does not keep a spool of another material", () => {
     const plan = planSlots([slot("T0", "#FFFFFF", "PETG"), slot("T1", "#000000")], [need("#FFFFFF", "PLA")]);
     expect(plan.map((s) => s.action)).toEqual(["swap", "free"]);

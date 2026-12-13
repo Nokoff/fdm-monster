@@ -1,7 +1,7 @@
 import type { HeartfeltFilament } from "@/entities/heartfelt.entity";
 import { printerModelMatches } from "@/services/farm/printer-model.util";
 import { colourRangeText, takesColours, unitColourCount } from "@/services/farm/colour-routing";
-import { COLOUR_MATCH_DISTANCE, colourDistance, nearestPaletteName } from "./colour.util";
+import { COLOUR_MATCH_DISTANCE, colourDistance, snapToPalette } from "./colour.util";
 
 export interface SuggestionPrinter {
   printerId: number;
@@ -55,6 +55,8 @@ export interface SlotPlan {
   /** What is loaded now; null when empty or unknown */
   color: string | null;
   type: string | null;
+  /** The palette colour the loaded spool snaps to */
+  paletteName: string | null;
   loaded: boolean;
   /**
    * keep: holds a colour the print uses. swap: load `want` here (unloading what is there first, if anything).
@@ -251,7 +253,7 @@ export function suggestPrinters(
       const missing: PrinterSuggestion["missing"] = [];
       let matched = 0;
       for (const f of distinct) {
-        if (loaded.some((l) => spoolDistance(f, l) !== null)) matched++;
+        if (loaded.some((l) => spoolDistance(f, l, palette) !== null)) matched++;
         else missing.push(want(f, palette));
       }
       if (distinct.length) {
@@ -320,18 +322,25 @@ function want(
   f: { color: string | null; type: string | null },
   palette: { name: string; hex: string }[],
 ): FilamentWant {
-  return { color: f.color!, type: f.type, paletteName: nearestPaletteName(f.color, palette) };
+  return { color: f.color!, type: f.type, paletteName: snapToPalette(f.color, palette)?.name ?? null };
 }
 
-/** How far a loaded spool is from a colour the print needs, or null when it does not match (colour or material) */
+/**
+ * How far a loaded spool is from a colour the print needs, or null when it does not match (colour or material). A
+ * spool matches when its colour is close, or when both colours snap to the same palette colour.
+ */
 function spoolDistance(
   f: { color: string | null; type: string | null },
   l: { color: string | null; type: string | null },
+  palette: { name: string; hex: string }[] = [],
 ) {
   if (!f.color || !l.color) return null;
   const d = colourDistance(f.color, l.color);
   const typeOk = !f.type || !l.type || f.type.split(/[-\s]/)[0] === l.type.split(/[-\s]/)[0];
-  return d !== null && d <= COLOUR_MATCH_DISTANCE && typeOk ? d : null;
+  if (d === null || !typeOk) return null;
+  if (d <= COLOUR_MATCH_DISTANCE) return d;
+  const snapped = snapToPalette(f.color, palette);
+  return snapped && snapped === snapToPalette(l.color, palette) ? d : null;
 }
 
 /**
@@ -348,6 +357,7 @@ export function planSlots(
     label: l.label,
     color: l.loaded ? l.color : null,
     type: l.loaded ? l.type : null,
+    paletteName: l.loaded ? (snapToPalette(l.color, palette)?.name ?? null) : null,
     loaded: l.loaded && !!l.color,
     action: "free",
     want: null,
@@ -358,7 +368,7 @@ export function planSlots(
     let bestD = Infinity;
     for (const s of plan) {
       if (!s.loaded) continue;
-      const d = spoolDistance(f, s);
+      const d = spoolDistance(f, s, palette);
       // A spool already kept for another colour can still serve this one (two near-identical colours)
       if (d !== null && (d < bestD || (d === bestD && best?.action === "keep" && s.action === "free"))) {
         best = s;
