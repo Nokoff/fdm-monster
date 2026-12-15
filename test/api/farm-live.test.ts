@@ -333,6 +333,7 @@ describe("GET /farm/live", () => {
     expect(u1).toMatchObject({
       name: "U1 live",
       singleColour: false,
+      bedClear: false,
       online: true,
       state: "printing",
       progress: 68,

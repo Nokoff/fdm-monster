@@ -24,6 +24,8 @@ export interface LivePrinterDto extends LiveJob {
   camera: { id: number; sourceType: string; streamURL: string | null } | null;
   /** Website order and units the current file belongs to (from its name) */
   order: FileOrderMatch | null;
+  /** Someone marked the bed clear since the last print ended (Farm's bed-clear flag) */
+  bedClear: boolean;
   updatedAt: string;
 }
 
@@ -83,9 +85,9 @@ export class LiveStatusService {
     const cameras = await this.cameraRepository.find();
     const cameraByPrinter = new Map(cameras.filter((c) => c.printerId !== null).map((c) => [c.printerId!, c]));
     // A printer whose colour range stops at 1 shows only the spool in the nozzle
-    const singleColour = new Set(
-      (await this.farmStateRepository.find({ where: { maxColours: 1 } })).map((s) => s.printerId),
-    );
+    const farmStates = await this.farmStateRepository.find();
+    const singleColour = new Set(farmStates.filter((s) => s.maxColours === 1).map((s) => s.printerId));
+    const bedClear = new Set(farmStates.filter((s) => s.bedClear).map((s) => s.printerId));
 
     return Promise.all(
       printers.map(async (printer) => {
@@ -96,6 +98,7 @@ export class LiveStatusService {
           printerType: printer.printerType,
           enabled: printer.enabled,
           singleColour: singleColour.has(printer.id),
+          bedClear: bedClear.has(printer.id),
           camera: camera
             ? {
                 id: camera.id,
