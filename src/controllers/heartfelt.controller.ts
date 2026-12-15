@@ -94,7 +94,7 @@ export class HeartfeltController {
   }
 
   /**
-   * Admins only: start a unit before Ready to Print (Mesh + Texture Approved or Awaiting Final Approval).
+   * Admins only: start a unit before Ready to Print (Mesh + Texture Approved, Preparing Print File or Awaiting Final Approval).
    * The client confirms first; the farm records who did it on the unit and the job.
    */
   @POST()

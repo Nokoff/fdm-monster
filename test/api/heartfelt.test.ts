@@ -8,7 +8,13 @@ import { DITokens } from "@/container.tokens";
 import { PrintJob } from "@/entities/print-job.entity";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { HeartfeltClient } from "@/services/heartfelt/heartfelt.client";
-import { type HeartfeltSyncService, unitLabelsFrom } from "@/services/heartfelt/heartfelt-sync.service";
+import {
+  type HeartfeltSyncService,
+  PRINTED_STAGES,
+  stageIndex,
+  stageLabel,
+  unitLabelsFrom,
+} from "@/services/heartfelt/heartfelt-sync.service";
 import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt/heartfelt-status.service";
 import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
 import type { LiveStatusService } from "@/services/farm/live-status.service";
@@ -1157,6 +1163,97 @@ describe("Heartfelt website orders", () => {
       expect(u.fileState).toBe("ready");
       await request.get(`${api}/units/ORD-0046-1/file`).expect(200);
       await request.post(`${api}/units/ORD-0046-1/queue`).expect(200);
+    });
+
+    describe("Preparing Print File (print_prep)", () => {
+      const order47 = (version: number, units: any[]) => ({ ...order(version, units), id: "hc_0047", number: "0047" });
+      const get47 = async () =>
+        (await request.get(`${api}/orders`).expect(200)).body.find((o: any) => o.id === "hc_0047");
+      const unit47 = async (ref: string) => (await get47()).units.find((u: any) => u.ref === ref);
+      const draft = (version = 1) => printFile("new", { version, approved: false });
+
+      it("labels print_prep and counts it as not printed", () => {
+        expect(stageLabel("print_prep")).toBe("Preparing Print File");
+        expect(PRINTED_STAGES).not.toContain("print_prep");
+        expect(stageIndex("design_approved")).toBeLessThan(stageIndex("print_prep"));
+        expect(stageIndex("print_prep")).toBeLessThan(stageIndex("awaiting_print_approval"));
+        // A stage the farm does not know sits with the pre-print stages, never below them
+        expect(stageIndex("some_future_stage")).toBe(stageIndex("design_approved"));
+      });
+
+      it("takes design_approved → print_prep as progress, and awaiting_print_approval → print_prep as a move back", async () => {
+        await statusService.flush();
+        linkValid = "new";
+        orders = [
+          order47(1, [
+            unit("ORD-0047-1", 1, "design_approved", draft()),
+            unit("ORD-0047-2", 2, "awaiting_print_approval", draft()),
+            unit("ORD-0047-3", 3, "ready_for_print", printFile("new", { version: 1 })),
+          ]),
+        ];
+        await request.post(`${api}/sync`).expect(200);
+        const early1 = (await request.post(`${api}/units/ORD-0047-1/print-early`).expect(200)).body;
+        const early2 = (await request.post(`${api}/units/ORD-0047-2/print-early`).expect(200)).body;
+        const queued3 = (await request.post(`${api}/units/ORD-0047-3/queue`).expect(200)).body;
+
+        // The artist starts the print file; the customer asks for changes to the final file; the website moves
+        // a unit on to a stage this build does not know
+        orders = [
+          order47(2, [
+            unit("ORD-0047-1", 1, "print_prep", draft()),
+            unit("ORD-0047-2", 2, "print_prep", draft()),
+            unit("ORD-0047-3", 3, "some_future_stage", printFile("new", { version: 1 })),
+          ]),
+        ];
+        await request.post(`${api}/sync`).expect(200);
+
+        expect(await jobs.findOneByOrFail({ id: early1.jobId })).toMatchObject({ status: "QUEUED" });
+        const u1 = await unit47("ORD-0047-1");
+        expect(u1).toMatchObject({ stage: "print_prep", jobStatus: "QUEUED" });
+        expect(u1.warnings).toEqual([]);
+
+        expect(await jobs.findOneByOrFail({ id: early2.jobId })).toMatchObject({
+          status: "CANCELLED",
+          statusReason: "ORD-0047-2 moved back to Preparing Print File on the website",
+        });
+
+        // Unknown stage: not a move backwards, so its job stays
+        expect(await jobs.findOneByOrFail({ id: queued3.jobId })).toMatchObject({ status: "QUEUED" });
+        await request.post(`${api}/units/ORD-0047-3/print-early`).expect(400);
+
+        // Not printed yet
+        expect((await get47()).progress).toMatchObject({ units: 3, printed: 0 });
+      }, 20_000);
+
+      it("lets a manager print a print_prep unit early, and the website accepts the printing event", async () => {
+        await statusService.flush();
+        orders = [order47(3, [unit("ORD-0047-4", 4, "print_prep", draft(2))])];
+        await request.post(`${api}/sync`).expect(200);
+        const roles = roleService;
+        roles.appDefaultRole = "OPERATOR";
+        roles.appDefaultRoleNoLogin = "OPERATOR";
+        expect(JSON.stringify((await request.post(`${api}/units/ORD-0047-4/queue`).expect(400)).body)).toContain(
+          "an admin can print it early",
+        );
+        await request.post(`${api}/units/ORD-0047-4/print-early`).expect(403);
+        roles.appDefaultRole = "ADMIN";
+        roles.appDefaultRoleNoLogin = "ADMIN";
+
+        const early = (await request.post(`${api}/units/ORD-0047-4/print-early`).expect(200)).body;
+        expect(early).toMatchObject({
+          jobStatus: "QUEUED",
+          earlyPrint: { stage: "print_prep", fileVersion: 2, approved: false },
+        });
+        const job = await jobs.findOneByOrFail({ id: early.jobId });
+        expect(job.statusReason).toMatch(/^Early print by .+: ORD-0047-4 at Preparing Print File, file v2/);
+
+        await sync.trackPrints([{ printerId: 14, state: "printing", fileName: job.fileName }]);
+        expect(await statusService.flush()).toMatchObject({ sent: 1 });
+        const u = await unit47("ORD-0047-4");
+        expect(u.websiteStatus).toMatchObject({ status: "printing", state: "sent", stage: "printing" });
+        expect(u.warnings).toEqual([expect.objectContaining({ level: "info", code: "early_print" })]);
+        await sync.trackPrints([{ printerId: 14, state: "cancelled", fileName: job.fileName }]);
+      });
     });
   });
 

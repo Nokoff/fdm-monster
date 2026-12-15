@@ -51,7 +51,9 @@ export const PRINTABLE_STAGE = "ready_for_print";
 /** Production sent the file back to the artist; it must not print until it returns to ready_for_print */
 export const PRINT_FIX_STAGE = "print_fix";
 /** Stages an admin may start early, before Ready to Print */
-export const EARLY_PRINT_STAGES = ["design_approved", "awaiting_print_approval"];
+export const EARLY_PRINT_STAGES = ["design_approved", "print_prep", "awaiting_print_approval"];
+/** Stages a unit leaves when the customer asks for changes to the final print file (it goes back to print_prep) */
+const PRINT_FILE_REVIEW_STAGES = ["awaiting_print_approval", PRINTABLE_STAGE, "printing"];
 /** Stages where the figurine itself has printed (at printing_base only its base is still to print) */
 export const PRINTED_STAGES = ["printing_base", "qa", "completed"];
 /** Workflow order, used for sorting and display (old stages slot in before design_approved) */
@@ -64,6 +66,7 @@ export const STAGE_ORDER = [
   "awaiting_approval",
   "changes_requested",
   "design_approved",
+  "print_prep",
   "awaiting_print_approval",
   "print_fix",
   "ready_for_print",
@@ -80,6 +83,7 @@ export const STAGE_LABELS: Record<string, string> = {
   awaiting_approval: "Awaiting Design Approval",
   changes_requested: "Changes Requested",
   design_approved: "Mesh + Texture Approved",
+  print_prep: "Preparing Print File",
   awaiting_print_approval: "Awaiting Final Approval",
   print_fix: "Waiting for print fix",
   ready_for_print: "Ready to Print",
@@ -90,7 +94,15 @@ export const STAGE_LABELS: Record<string, string> = {
 };
 
 export const stageLabel = (stage: string | null | undefined) => (stage ? (STAGE_LABELS[stage] ?? stage) : "unknown");
-const stageIndex = (stage: string | null | undefined) => STAGE_ORDER.indexOf(stage ?? "");
+/**
+ * Position in the workflow. A stage the farm does not know (a newer website stage) counts as pre-print: it sits
+ * with design_approved, never below it, so it can neither look like a move backwards nor count as printed.
+ */
+export const stageIndex = (stage: string | null | undefined) => {
+  const i = STAGE_ORDER.indexOf(stage ?? "");
+  return i >= 0 ? i : STAGE_ORDER.indexOf("design_approved");
+};
+export const isKnownStage = (stage: string | null | undefined) => STAGE_ORDER.includes(stage ?? "");
 
 const RETRY_FAILED_DOWNLOAD_MS = 10 * 60_000;
 const PALETTE_REFRESH_MS = 60 * 60_000;
@@ -311,6 +323,8 @@ export interface LivePrintSample {
 /** Farm fork: pulls website orders, fetches their approved print files and follows their prints. */
 export class HeartfeltSyncService {
   private readonly logger: LoggerService;
+  /** Unknown website stages already logged (once each) */
+  private readonly loggedUnknownStages = new Set<string>();
   private readonly orderRepository: Repository<HeartfeltOrder>;
   private readonly unitRepository: Repository<HeartfeltUnit>;
   private readonly stateRepository: Repository<HeartfeltSyncState>;
@@ -490,6 +504,10 @@ export class HeartfeltSyncService {
       u.fileBase = String(unit.file_base ?? ref);
       const previousStage = u.stage ?? null;
       u.stage = String(unit.stage ?? "unknown");
+      if (!isKnownStage(u.stage) && !this.loggedUnknownStages.has(u.stage)) {
+        this.loggedUnknownStages.add(u.stage);
+        this.logger.warn(`Unknown unit stage "${u.stage}" (first seen on ${ref}): treating it as a pre-print stage`);
+      }
       u.personalisation = unit.personalisation ?? item.personalisation ?? null;
       u.removed = false;
       const pf = this.toPrintFile(unit.print_file);
@@ -505,9 +523,13 @@ export class HeartfeltSyncService {
       u.printFile = pf;
       if (pf?.printer_model) u.printerModel = pf.printer_model;
       if (previousStage && previousStage !== u.stage) {
-        // Sent back for a print fix, or moved back out of Ready to Print: take it out of every queue
+        // Sent back for a print fix, or moved back from the final print file (the customer asked for changes, so it
+        // is back at Preparing Print File or earlier): take it out of every queue. A stage the farm does not know
+        // is never a move backwards
         const movedBack =
-          [PRINTABLE_STAGE, "printing"].includes(previousStage) && stageIndex(u.stage) < stageIndex(PRINTABLE_STAGE);
+          PRINT_FILE_REVIEW_STAGES.includes(previousStage) &&
+          isKnownStage(u.stage) &&
+          stageIndex(u.stage) < Math.min(stageIndex(previousStage), stageIndex(PRINTABLE_STAGE));
         if (u.stage === PRINT_FIX_STAGE || movedBack) {
           await this.cancelWaitingJob(
             u,
@@ -804,7 +826,7 @@ export class HeartfeltSyncService {
   }
 
   /**
-   * An admin starts a unit before Ready to Print (Mesh + Texture Approved or Awaiting Final Approval), e.g. to get
+   * An admin starts a unit before Ready to Print (Mesh + Texture Approved, Preparing Print File or Awaiting Final Approval), e.g. to get
    * a long print going while the customer's final check is still out. Downloads the file if needed (approved or
    * not), adds it to the farm pool and records who did it.
    */
@@ -820,7 +842,7 @@ export class HeartfeltSyncService {
             ? `${ref} is already Ready to Print; queue it normally`
             : PRINTED_STAGES.includes(u.stage)
               ? `${ref} is at ${stageLabel(u.stage)}; use a reprint, not an early print`
-              : `${ref} is at ${stageLabel(u.stage)}; only Mesh + Texture Approved or Awaiting Final Approval units can be printed early`,
+              : `${ref} is at ${stageLabel(u.stage)}; only Mesh + Texture Approved, Preparing Print File or Awaiting Final Approval units can be printed early`,
       );
     }
     if (!u.printFile) throw new BadRequestException(`${ref} has no print file yet`);
@@ -1050,7 +1072,8 @@ export class HeartfeltSyncService {
         Number.isFinite(sentAt) &&
         new Date(ctx.lastPollAt).getTime() - sentAt > STAGE_CHECK_GRACE_MS;
       const replied = w.stage && !expected.includes(w.stage) ? w.stage : null;
-      const polled = polledSince && stageIndex(u.stage) < stageIndex(expected[0]) ? u.stage : null;
+      const polled =
+        polledSince && isKnownStage(u.stage) && stageIndex(u.stage) < stageIndex(expected[0]) ? u.stage : null;
       const kept = replied ?? polled;
       if (kept) {
         warnings.push({
