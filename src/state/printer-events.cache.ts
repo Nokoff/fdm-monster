@@ -32,6 +32,9 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
   private readonly logger: LoggerService;
   private readonly eventLogs = new Map<number, PrinterEventLogEntry[]>();
   private readonly lastObservedStates = new Map<number, string>();
+  /** Last Klipper print_stats.state and progress per printer, so job tracking acts on transitions only */
+  private readonly klipperPrintStates = new Map<number, string>();
+  private readonly klipperProgress = new Map<number, number>();
   private static readonly EVENT_LOG_LIMIT = 200;
 
   constructor(
@@ -195,6 +198,8 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
     for (const id of event.printerIds) {
       this.eventLogs.delete(id);
       this.lastObservedStates.delete(id);
+      this.klipperPrintStates.delete(id);
+      this.klipperProgress.delete(id);
     }
   }
 
@@ -273,7 +278,7 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
             await this.printerThumbnailCache.handleJobCompleted(printerId, job.id);
           }
         } else if (flags?.cancelling) {
-          await this.printJobService.markFailed(printerId, filePath, "Cancelled");
+          await this.printJobService.handlePrintCancelled(printerId, "Print cancelled");
         } else {
           await this.printJobService.markFailed(printerId, filePath, "Error");
         }
@@ -290,11 +295,22 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
     if ([messages.notify_status_update, messages.current].includes(eventType as any)) {
       await this.setEvent(printerId, eventType as "notify_status_update" | "current", e.payload);
       const payload = e.payload as any;
-      const status = payload?.status ?? payload?.result ?? {};
-      const filename = status?.print_stats?.filename;
+      // notify_status_update carries the Klipper objects themselves ({ print_stats, display_status, ... });
+      // "current" is the OctoPrint-style summary and has no print_stats
+      const status = payload?.print_stats ? payload : (payload?.status ?? payload?.result?.status ?? payload?.result ?? {});
+      const state: string | undefined = status?.print_stats?.state;
+      if (!state) return;
+      const filename: string | undefined = status?.print_stats?.filename || undefined;
       const progress = status?.display_status?.progress ?? status?.print_stats?.progress;
-      const state = status?.print_stats?.state;
-      if (state === "printing" && filename) {
+
+      // Every update repeats the current state (temperatures change constantly), so act on changes only: a print
+      // that stays "complete" or "cancelled" must not end the next job the farm dispatches to this printer
+      const previous = this.klipperPrintStates.get(printerId);
+      this.klipperPrintStates.set(printerId, state);
+      const wasPrinting = previous === "printing" || previous === "paused";
+
+      if (state === "printing" && filename && previous !== "printing") {
+        this.klipperProgress.delete(printerId);
         const printerName = await this.getPrinterName(printerId);
         const job = await this.printJobService.markStarted(printerId, filename, printerName);
 
@@ -307,19 +323,26 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
           await this.printJobService.triggerFileAnalysis(job.id);
         }
       }
-      if (typeof progress === "number" && filename) {
-        await this.printJobService.markProgress(printerId, filename, Math.round(progress * 100));
-      }
-      if (["complete", "cancelled", "error"].includes(state) && filename) {
-        if (state === "complete") {
-          const job = await this.printJobService.markFinished(printerId, filename);
-          // Update printer thumbnail from completed job
-          if (job) {
-            await this.printerThumbnailCache.handleJobCompleted(printerId, job.id);
-          }
-        } else {
-          await this.printJobService.markFailed(printerId, filename, state);
+      if (state === "printing" && typeof progress === "number" && filename) {
+        const percent = Math.round(progress * 100);
+        if (this.klipperProgress.get(printerId) !== percent) {
+          this.klipperProgress.set(printerId, percent);
+          await this.printJobService.markProgress(printerId, filename, percent);
         }
+      }
+      if (!wasPrinting || state === previous) return;
+      if (state === "complete") {
+        const job = await this.printJobService.markFinished(printerId, filename ?? "");
+        // Update printer thumbnail from completed job
+        if (job) {
+          await this.printerThumbnailCache.handleJobCompleted(printerId, job.id);
+        }
+      } else if (state === "cancelled" || state === "standby") {
+        // A cancel that also resets the file (SDCARD_RESET_FILE) goes straight to standby with the filename cleared
+        await this.printJobService.handlePrintCancelled(printerId, "Print cancelled on the printer");
+      } else if (state === "error") {
+        const message = status?.print_stats?.message || status?.display_status?.message || "Printer error";
+        await this.printJobService.markFailed(printerId, filename ?? "", message);
       }
     }
   }
