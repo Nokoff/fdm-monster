@@ -109,6 +109,10 @@ const PALETTE_REFRESH_MS = 60 * 60_000;
 /** How long after a status event a poll must show the expected stage before the farm flags it */
 const STAGE_CHECK_GRACE_MS = 2 * 60_000;
 const ACTIVE_JOB = ["QUEUED", "PRINTING", "PAUSED"];
+/** Print time assumed for a figurine when no file or past print gives one */
+export const DEFAULT_FIGURINE_PRINT_SECONDS = 12 * 3600;
+/** How many of the latest finished figurine prints the average print time is taken from */
+const AVERAGE_PRINT_SAMPLE = 30;
 
 export type FileState =
   | "none"
@@ -176,6 +180,12 @@ export interface HeartfeltUnitDto {
   warnings: UnitWarning[];
   /** Which printer models take its colour count, set per printer on the Farm page (colour-routing.ts) */
   route: UnitRoute;
+  /**
+   * How long it should take to print, for a unit still to print: the slicer's time from its downloaded file, else
+   * the average of the latest finished figurine prints. Null for units printed, printing or no longer in a paid order.
+   */
+  printSeconds: number | null;
+  printSecondsFrom: "file" | "average" | null;
 }
 
 export interface HeartfeltOrderDto {
@@ -1203,10 +1213,58 @@ export class HeartfeltSyncService {
         minColours: p.minColours,
         maxColours: p.maxColours,
       }));
+    const printTimes = await this.printTimes(orders, jobs);
     const dtos = orders.map((o) =>
-      this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing),
+      this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing, printTimes),
     );
     return includeDone ? dtos : dtos.filter((o) => o.status === "paid" && o.progress.printed < o.progress.units);
+  }
+
+  /**
+   * Print time estimates for the units still to print in paid orders: the downloaded file's slicer time, else the
+   * average actual time of the latest finished figurine prints (the slicer's time where a print has no actual time).
+   */
+  private async printTimes(
+    orders: HeartfeltOrder[],
+    jobs: PrintJob[],
+  ): Promise<Map<string, { seconds: number; from: "file" | "average" }>> {
+    const jobById = new Map(jobs.map((j) => [j.id, j]));
+    const finished = orders
+      .flatMap((o) => o.units)
+      .filter((u) => u.printStatus === "printed" && u.jobId && u.printedAt)
+      .sort((a, b) => new Date(b.printedAt!).getTime() - new Date(a.printedAt!).getTime())
+      .map((u) => {
+        const job = jobById.get(u.jobId!);
+        const actual = Number(job?.statistics?.actualPrintTimeSeconds);
+        const sliced = Number(job?.metadata?.gcodePrintTimeSeconds);
+        return actual > 0 ? actual : sliced > 0 ? sliced : null;
+      })
+      .filter((t): t is number => t !== null)
+      .slice(0, AVERAGE_PRINT_SAMPLE);
+    const average = finished.length
+      ? Math.round(finished.reduce((a, b) => a + b, 0) / finished.length)
+      : DEFAULT_FIGURINE_PRINT_SECONDS;
+
+    const out = new Map<string, { seconds: number; from: "file" | "average" }>();
+    const toPrint = orders
+      .filter((o) => o.status === "paid")
+      .flatMap((o) => o.units)
+      .filter((u) => !u.removed && u.printStatus !== "printed" && u.printStatus !== "printing");
+    await Promise.all(
+      toPrint.map(async (u) => {
+        const meta = u.fileStorageId
+          ? await this.fileStorageService.loadMetadata(u.fileStorageId).catch(() => null)
+          : null;
+        const seconds = Number(meta?.gcodePrintTimeSeconds);
+        out.set(
+          u.ref,
+          Number.isFinite(seconds) && seconds > 0
+            ? { seconds: Math.round(seconds), from: "file" }
+            : { seconds: average, from: "average" },
+        );
+      }),
+    );
+    return out;
   }
 
   async getUnit(ref: string): Promise<HeartfeltUnit> {
@@ -1226,6 +1284,7 @@ export class HeartfeltSyncService {
     website: Map<string, UnitWebsiteStatus>,
     lastPollAt: Date | null = null,
     routing: RoutingPrinter[] = [],
+    printTimes = new Map<string, { seconds: number; from: "file" | "average" }>(),
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
@@ -1279,6 +1338,8 @@ export class HeartfeltSyncService {
             },
             routing,
           ),
+          printSeconds: printTimes.get(u.ref)?.seconds ?? null,
+          printSecondsFrom: printTimes.get(u.ref)?.from ?? null,
         };
       });
     const counted = units.filter((u) => !u.removed);

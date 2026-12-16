@@ -9,6 +9,7 @@ import { PrintJob } from "@/entities/print-job.entity";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
 import type { HeartfeltClient } from "@/services/heartfelt/heartfelt.client";
 import {
+  DEFAULT_FIGURINE_PRINT_SECONDS,
   type HeartfeltSyncService,
   PRINTED_STAGES,
   stageIndex,
@@ -543,6 +544,10 @@ describe("Heartfelt website orders", () => {
       { slot: 2, color: "#6F4C2F", type: "PLA", grams: 1.2, paletteName: "Chocolate" },
     ]);
     expect(u2).toMatchObject({ ref: "ORD-0040-2", fileState: "none", stage: "awaiting_approval" });
+
+    // A unit with no file and no past prints to average is assumed to take the default figurine time
+    expect(u2).toMatchObject({ printSeconds: DEFAULT_FIGURINE_PRINT_SECONDS, printSecondsFrom: "average" });
+    expect(u1.printSeconds).toBeGreaterThan(0);
 
     // The website's operations link is passed on, but only when it is an https link
     expect(u1.operationsUrl).toBe("https://shop.test/operations/items/ORD-0040-1");
