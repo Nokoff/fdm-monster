@@ -295,9 +295,9 @@ describe("printer suggestions", () => {
       "1": "ORD-0001-1",
     });
 
-    // A cancelled printer shows no suggestion, so it takes none
+    // A cancelled printer is ready for a print like an idle one, so it takes the unit ahead of a busy printer
     expect(assigned([u1(1, ["#FEE5A5"], { state: "cancelled" }), busy(600)], [cream])).toEqual({
-      "2": "ORD-0001-1",
+      "1": "ORD-0001-1",
     });
   });
 
@@ -586,7 +586,7 @@ describe("Heartfelt website orders", () => {
   });
 
   it("suggests each unit to one printer only, which may be a busy one", async () => {
-    const states = ["printing", "offline", "disabled", "cancelled"];
+    const states = ["printing", "offline", "disabled"];
     const live = vi.spyOn(liveStatus, "listLive").mockResolvedValue(
       states.map((state, i) => ({
         printerId: i + 1,
@@ -604,7 +604,7 @@ describe("Heartfelt website orders", () => {
       .mockResolvedValue(states.map((_, i) => ({ printerId: i + 1, printerModel: "Snapmaker U1" })) as any);
     try {
       const next = (await request.get(`${api}/next-prints`).expect(200)).body;
-      // Only the printing printer can take it; the others are offline, disabled or cancelled
+      // Only the printing printer can take it; the others are offline or disabled
       expect(next).toEqual({ "1": [expect.objectContaining({ ref: "ORD-0040-1" })] });
     } finally {
       live.mockRestore();
