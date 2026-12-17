@@ -129,7 +129,7 @@ export interface NextPrintSuggestion {
 
 const BUSY = ["printing", "paused"];
 /** States whose Live card shows a next print. Any other printer must not take a unit it would hide. */
-const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle"];
+const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
 
 /**
  * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Units of orders already

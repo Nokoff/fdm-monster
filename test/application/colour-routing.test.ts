@@ -164,4 +164,29 @@ describe("colour routing", () => {
     expect(Object.keys(next)).toHaveLength(1);
     expect(["2", "3"]).toContain(Object.keys(next)[0]);
   });
+
+  it("gives a printer whose job was cancelled a unit before a busy one", () => {
+    const u1 = (id: number, state: string, remainingSeconds: number | null) => ({
+      ...printer(id, farm[1], 4),
+      state,
+      remainingSeconds,
+    });
+    const next = assignNextPrints(
+      [u1(2, "printing", 5000), u1(3, "cancelled", null)],
+      [
+        {
+          ref: "ORD-0001-1",
+          orderNumber: "0001",
+          customerName: "Test",
+          itemName: null,
+          shipBy: null,
+          operationsUrl: null,
+          needsSlicing: false,
+          printerModel: "Snapmaker U1",
+          filaments: filaments(2),
+        },
+      ],
+    );
+    expect(Object.keys(next)).toEqual(["3"]);
+  });
 });
