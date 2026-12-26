@@ -839,6 +839,58 @@ describe("Heartfelt website orders", () => {
     expect(statusPosts).toHaveLength(1);
   });
 
+  it("frees a unit whose print was cancelled or lost, and leaves one printing elsewhere alone", async () => {
+    const file = "ORD-0042-1 A v3.gcode.3mf";
+    const status = async () =>
+      (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0042").units[0].printStatus;
+    const print = (printerId = 7) => sync.trackPrints([{ printerId, state: "printing", fileName: file }]);
+
+    // The printer still knows the file it stopped
+    await print();
+    await sync.trackPrints([{ printerId: 7, state: "cancelled", fileName: null, endedFileName: file }]);
+    expect(await status()).toBe("failed");
+
+    // It cleared the file as well
+    await print();
+    await sync.trackPrints([{ printerId: 7, state: "cancelled", fileName: null }]);
+    expect(await status()).toBe("failed");
+
+    const other = await createTestPrinter(request);
+    // Reprinted on another printer: the first one still showing its old job changes nothing
+    await print(other.id);
+    await sync.trackPrints([
+      { printerId: 7, state: "cancelled", fileName: null, endedFileName: file },
+      { printerId: 7, state: "complete", fileName: file },
+    ]);
+    expect(await status()).toBe("printing");
+
+    // Idle: only once its job has been over for a while (a print can come back after a power cut)
+    const job = await jobs.save(
+      jobs.create({
+        fileName: file,
+        printerId: other.id,
+        status: "CANCELLED",
+        startedAt: new Date(),
+        endedAt: new Date(),
+      }),
+    );
+    await sync.trackPrints([{ printerId: other.id, state: "idle", fileName: null }]);
+    expect(await status()).toBe("printing");
+    await jobs.update(job.id, { endedAt: new Date(Date.now() - 20 * 60_000) });
+    await sync.trackPrints([{ printerId: other.id, state: "idle", fileName: null }]);
+    expect(await status()).toBe("failed");
+
+    // Marked failed by hand while the printer still shows it finished: stays failed
+    await print();
+    await sync.trackPrints([{ printerId: 7, state: "complete", fileName: file }]);
+    await request.post(`${api}/units/ORD-0042-1/print-status`).send({ printStatus: "failed" }).expect(200);
+    await sync.trackPrints([{ printerId: 7, state: "complete", fileName: file }]);
+    expect(await status()).toBe("failed");
+
+    await jobs.delete(job.id);
+    await statusService.flush();
+  });
+
   it("retries a failed request later with the same event ids", async () => {
     statusPosts.length = 0;
     statusFail = true;

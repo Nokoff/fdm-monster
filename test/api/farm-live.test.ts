@@ -207,6 +207,7 @@ describe("live status mapping", () => {
   it("tells a pause from a runout and from a fault, for the website's print progress", () => {
     expect(mapBambuState({ ...p1sState, print_error: 50348044 })).toMatchObject({
       printerState: "printing",
+      stateText: null,
       stateMessage: null,
     });
     expect(mapBambuState({ ...p1sState, gcode_state: "PAUSE", print_error: 0 })).toMatchObject({
@@ -260,6 +261,46 @@ describe("live status mapping", () => {
     expect(mapMoonrakerStatus({ print_stats: { state: "printing", exception } }).stateMessage).toBeNull();
     expect(mapMoonrakerStatus(u1Status)).toMatchObject({ printerState: "printing", stateMessage: null });
     expect(mapMoonrakerStatus({ print_stats: { state: "error", message: "MCU shutdown" } }).printerState).toBeNull();
+  });
+
+  it("shows a Klipper shutdown as an error, whatever the last print state was", () => {
+    const down = (state: string, state_message: string, print = "printing") =>
+      mapMoonrakerStatus({
+        ...u1Status,
+        webhooks: { state, state_message },
+        print_stats: { ...u1Status.print_stats, state: print },
+      });
+    expect(down("shutdown", "MCU 'mcu' shutdown: Heater extruder not heating\nOnce the issue is...")).toMatchObject({
+      state: "error",
+      stateText: "MCU 'mcu' shutdown: Heater extruder not heating",
+      // The print may resume after a power cut, so its unit is not given up on
+      endedFileName: null,
+    });
+    expect(down("shutdown", '{"code":1,"msg":"Power loss triggered"}', "standby")).toMatchObject({
+      state: "error",
+      stateText: "Power loss triggered",
+    });
+    expect(down("startup", "")).toMatchObject({ state: "unknown", stateText: "Klipper is starting" });
+    expect(down("ready", "Printer is ready").state).toBe("printing");
+  });
+
+  it("knows a Bambu print stopped by a person from one that failed", () => {
+    expect(mapBambuState({ ...p1sState, gcode_state: "FAILED", print_error: 0x0300400c })).toMatchObject({
+      state: "cancelled",
+      fileName: null,
+      endedFileName: "Benchy",
+    });
+    expect(mapBambuState({ ...p1sState, gcode_state: "FAILED", print_error: 0x03008016 })).toMatchObject({
+      state: "error",
+      endedFileName: "Benchy",
+    });
+    expect(mapBambuState(p1sState).endedFileName).toBeNull();
+  });
+
+  it("gives the slicer's time while the print has not laid anything down yet", () => {
+    const heating = { ...u1Status, virtual_sdcard: { progress: 0 }, display_status: { progress: 0 } };
+    expect(mapMoonrakerStatus(heating, { estimated_time: 7200 }).remainingSeconds).toBe(7200);
+    expect(mapMoonrakerStatus(heating, null).remainingSeconds).toBeNull();
   });
 
   it("keeps the AMS tray in the nozzle while idle", () => {

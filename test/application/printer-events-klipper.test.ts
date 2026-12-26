@@ -1,12 +1,14 @@
 import EventEmitter2 from "eventemitter2";
 import { vi } from "vite-plus/test";
 import { PrinterEventsCache } from "@/state/printer-events.cache";
+import { bambuEvent } from "@/services/bambu/bambu-mqtt.adapter";
 import { moonrakerEvent } from "@/services/moonraker/constants/moonraker.constants";
 
 /** Klipper (Moonraker) job tracking: the adapter emits the Klipper objects themselves as notify_status_update. */
 describe("PrinterEventsCache Klipper job tracking", () => {
   const printerId = 7;
   let emitter: EventEmitter2;
+  let cache: PrinterEventsCache;
   let jobs: Record<string, ReturnType<typeof vi.fn>>;
 
   const send = (printStats: Record<string, unknown>, progress = 0.5) =>
@@ -26,13 +28,88 @@ describe("PrinterEventsCache Klipper job tracking", () => {
       handlePrintCancelled: vi.fn().mockResolvedValue(null),
     };
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
-    new PrinterEventsCache(
+    cache = new PrinterEventsCache(
       emitter,
       (() => logger) as any,
       jobs as any,
       { getValue: vi.fn().mockResolvedValue({ name: "U1" }) } as any,
       { handleJobStarted: vi.fn(), handleJobCompleted: vi.fn() } as any,
     );
+  });
+
+  it("logs each print, a shutdown and a lost connection once, on Klipper", async () => {
+    const titles = () =>
+      cache
+        .getPrinterEventLog(printerId)
+        .map((e) => e.title)
+        .reverse();
+    const summary = () =>
+      emitter.emitAsync(moonrakerEvent("current"), {
+        event: "current",
+        printerId,
+        payload: { state: { text: "Printing done soon", flags: { printing: false } }, job: { file: {} } },
+      });
+    await send({ state: "complete", filename: "old.gcode" });
+    expect(titles()).toEqual([]);
+    for (const state of ["printing", "paused", "printing", "complete", "printing", "cancelled"]) {
+      await send({ state, filename: "part.gcode" });
+      await summary();
+    }
+    expect(titles()).toEqual([
+      "Print started",
+      "Print paused",
+      "Print resumed",
+      "Print completed",
+      "Print started",
+      "Print stopped",
+    ]);
+
+    for (let i = 0; i < 3; i++) {
+      await emitter.emitAsync(moonrakerEvent("WS_CLOSED"), {
+        event: "WS_CLOSED",
+        printerId,
+        payload: "connection closed",
+      });
+    }
+    await send({ state: "cancelled" });
+    expect(titles().slice(6)).toEqual(["Printer connection lost", "Printer connection restored"]);
+
+    await emitter.emitAsync(moonrakerEvent("notify_status_update"), {
+      event: "notify_status_update",
+      printerId,
+      payload: {
+        webhooks: { state: "shutdown", state_message: "Heater not heating\nadvice" },
+        print_stats: { state: "printing" },
+      },
+    });
+    expect(cache.getPrinterEventLog(printerId)[0]).toMatchObject({
+      type: "error",
+      detail: expect.stringContaining("Heater not heating"),
+    });
+  });
+
+  it("follows a Bambu print, and takes one stopped by a person as cancelled", async () => {
+    const report = (print: Record<string, unknown>, text = "Operational") =>
+      emitter.emitAsync(bambuEvent("current"), {
+        event: "current",
+        printerId,
+        payload: { state: { text, flags: {} }, print: { subtask_name: "Benchy", ...print } },
+      });
+    jobs.updateJobMetadata = vi.fn().mockResolvedValue(undefined);
+    jobs.getActivePrintJob = vi.fn().mockResolvedValue({ id: 1, status: "PRINTING" });
+    await report({ gcode_state: "IDLE" });
+    await report({ gcode_state: "RUNNING" });
+    await report({ gcode_state: "FAILED", print_error: 0x0300400c });
+    expect(jobs.markFailed).not.toHaveBeenCalled();
+    await report({ gcode_state: "RUNNING" });
+    await report({ gcode_state: "FAILED", print_error: 0x03008016 });
+    expect(jobs.markFailed).toHaveBeenCalledWith(printerId, "Benchy", expect.stringContaining("0300 8016"));
+    expect(
+      cache
+        .getPrinterEventLog(printerId)
+        .map((e) => e.title)
+        .reverse(),
+    ).toEqual(["Print started", "Print stopped", "Print started", "Printer error"]);
   });
 
   it("starts the job when the printer starts printing", async () => {

@@ -42,6 +42,7 @@ export class HeartfeltSyncTask implements TaskService {
           printerName: p.name,
           state: p.state,
           fileName: p.fileName,
+          endedFileName: p.endedFileName,
           elapsedSeconds: p.elapsedSeconds,
           progress: p.progress,
           remainingSeconds: p.remainingSeconds,

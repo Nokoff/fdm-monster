@@ -81,6 +81,8 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
   private accessCode: string | null = null;
   private serial: string | null = null;
   private lastState: PrintData | null = null;
+  /** When the connection dropped; null while connected */
+  private disconnectedAt: number | null = null;
   private isConnecting = false;
   private eventsAllowed = true;
   private sequenceIdCounter = 10;
@@ -206,6 +208,7 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       this.mqttClient.on("connect", () => {
         clearTimeout(connectionTimeout);
         this.isConnecting = false;
+        this.disconnectedAt = null;
         this.updateSocketState(SOCKET_STATE.authenticated);
         this.updateApiState(API_STATE.responding);
         this.logger.log("MQTT connected successfully");
@@ -252,6 +255,8 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       });
 
       this.mqttClient.on("close", () => {
+        // Every failed reconnect closes again: count from the first
+        this.disconnectedAt ??= Date.now();
         this.updateSocketState(SOCKET_STATE.closed);
         this.updateApiState(API_STATE.noResponse);
         this.emitEvent(WsMessage.WS_CLOSED, "connection closed").catch(() => {});
@@ -309,6 +314,15 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
   }
 
   getLastState(): PrintData | null {
+    return this.lastState;
+  }
+
+  /**
+   * The state to show as "now": null once the printer has been unreachable for longer than `graceMs`. The last report
+   * is kept across reconnects, so without this a printer that was switched off mid-print would read as printing forever.
+   */
+  getLiveState(graceMs = 20_000): PrintData | null {
+    if (this.disconnectedAt !== null && Date.now() - this.disconnectedAt > graceMs) return null;
     return this.lastState;
   }
 

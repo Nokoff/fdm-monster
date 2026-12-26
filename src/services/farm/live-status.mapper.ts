@@ -34,6 +34,8 @@ export interface LiveJob {
   state: LiveState;
   stateText: string | null;
   fileName: string | null;
+  /** The file of a print that was cancelled or failed, so its units can be marked; null otherwise */
+  endedFileName: string | null;
   progress: number | null;
   /**
    * printing, paused (by a person or by the printer, e.g. filament runout) or error (a fault that stops the print
@@ -100,19 +102,36 @@ export function describeKlipperMessage(message: string): { text: string; fault: 
   return { text: message, fault: false };
 }
 
+/** Klipper's own message, cut to the line that says what happened (the rest is advice on restarting) */
+export function klipperDownMessage(message: unknown): string | null {
+  const line = (typeof message === "string" ? message : "").split("\n")[0].trim();
+  try {
+    const parsed = JSON.parse(line);
+    if (typeof parsed?.msg === "string") return parsed.msg;
+  } catch {
+    // plain text
+  }
+  return line || null;
+}
+
 /** Moonraker / Klipper (incl. Snapmaker U1 with its print_task_config object). */
 export function mapMoonrakerStatus(status: Record<string, any>, meta?: MoonrakerFileMeta | null): LiveJob {
   const ps = status.print_stats ?? {};
-  const state = KLIPPER_STATES[ps.state] ?? "unknown";
+  // After a shutdown (power loss, heater or MCU fault) print_stats keeps its last state, so Klipper's own state goes first
+  const klippy: string | undefined = status.webhooks?.state;
+  const down = klippy === "shutdown" || klippy === "error";
+  const starting = klippy === "startup";
+  const state = down ? "error" : starting ? "unknown" : (KLIPPER_STATES[ps.state] ?? "unknown");
   const active = state === "printing" || state === "paused";
   const progressRaw = status.virtual_sdcard?.progress ?? status.display_status?.progress ?? null;
   const progress = active && typeof progressRaw === "number" ? Math.round(progressRaw * 1000) / 10 : null;
   const elapsed = active && typeof ps.print_duration === "number" ? Math.round(ps.print_duration) : null;
 
   let remaining: number | null = null;
-  if (active && progressRaw > 0) {
-    if (meta?.estimated_time) remaining = Math.max(0, Math.round(meta.estimated_time * (1 - progressRaw)));
-    else if (elapsed) remaining = Math.max(0, Math.round(elapsed / progressRaw - elapsed));
+  if (active) {
+    // The slicer's estimate also holds before the first move, while the printer heats and levels
+    if (meta?.estimated_time) remaining = Math.max(0, Math.round(meta.estimated_time * (1 - (progressRaw ?? 0))));
+    else if (elapsed && progressRaw > 0) remaining = Math.max(0, Math.round(elapsed / progressRaw - elapsed));
   }
 
   const extruderKeys = Object.keys(status)
@@ -165,8 +184,14 @@ export function mapMoonrakerStatus(status: Record<string, any>, meta?: Moonraker
 
   return {
     state,
-    stateText: ps.message || null,
+    stateText: down
+      ? (klipperDownMessage(status.webhooks?.state_message) ?? "Klipper has shut down")
+      : starting
+        ? "Klipper is starting"
+        : ps.message || null,
     fileName: active || state === "complete" ? ps.filename || null : null,
+    // Not for a shutdown: after a power cut the print can still be resumed
+    endedFileName: state === "cancelled" || (state === "error" && !down) ? ps.filename || null : null,
     progress,
     printerState:
       state === "printing" ? "printing" : state === "paused" ? (pauseMessage?.fault ? "error" : "paused") : null,
@@ -210,6 +235,14 @@ export function describeBambuError(printError: number): string {
 /** Bambu filament runout codes end in 8011 (0700 8011 for an AMS slot, 07FF 8011 for the external spool) */
 const BAMBU_RUNOUT = 0x8011;
 
+/** A print stopped by a person: 0300 400C "The task was canceled" */
+export const BAMBU_USER_CANCEL = 0x0300400c;
+
+/** Bambu ends a print stopped by a person as FAILED too; only its error code tells it from a real failure */
+export function isBambuCancel(p: { gcode_state?: string; print_error?: unknown }): boolean {
+  return p.gcode_state === "FAILED" && Number(p.print_error) >>> 0 === BAMBU_USER_CANCEL;
+}
+
 /** Pauses by a person: 0300 8001 "Job was paused by the user" (also set when paused from this app) */
 const BAMBU_USER_PAUSE = 0x03008001;
 
@@ -240,6 +273,7 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
       state: "offline",
       stateText: null,
       fileName: null,
+      endedFileName: null,
       progress: null,
       printerState: null,
       stateMessage: null,
@@ -252,7 +286,7 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
       hasThumbnail: false,
     };
   }
-  const state = BAMBU_STATES[p.gcode_state] ?? "unknown";
+  const state = isBambuCancel(p) ? "cancelled" : (BAMBU_STATES[p.gcode_state] ?? "unknown");
   const active = state === "printing" || state === "paused";
   const temperatures: LiveTemperature[] = [
     { name: "Bed", current: round1(p.bed_temper), target: round1(p.bed_target_temper) },
@@ -299,8 +333,13 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
   const remaining = active && typeof p.mc_remaining_time === "number" ? p.mc_remaining_time * 60 : null;
   return {
     state,
-    stateText: typeof p.print_error === "number" && p.print_error ? describeBambuError(p.print_error) : null,
+    // print_error is often left over from an earlier print, so it only says something once this one has stopped
+    stateText:
+      typeof p.print_error === "number" && p.print_error && ["paused", "cancelled", "error"].includes(state)
+        ? describeBambuError(p.print_error)
+        : null,
     fileName: active || state === "complete" ? p.subtask_name || p.gcode_file || null : null,
+    endedFileName: state === "cancelled" || state === "error" ? p.subtask_name || p.gcode_file || null : null,
     progress: active && typeof p.mc_percent === "number" ? p.mc_percent : null,
     ...bambuPrinterState(state, p.print_error),
     elapsedSeconds: null,

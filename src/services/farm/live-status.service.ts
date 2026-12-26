@@ -29,7 +29,12 @@ export interface LivePrinterDto extends LiveJob {
   updatedAt: string;
 }
 
+/** Klipper reads a new file's metadata a moment after its print starts: ask again soon when it had none yet */
+const META_TTL_MS = 10 * 60_000;
+const META_RETRY_MS = 20_000;
+
 const MOONRAKER_OBJECTS = [
+  "webhooks",
   "print_stats",
   "virtual_sdcard",
   "display_status",
@@ -108,7 +113,13 @@ export class LiveStatusService {
             : null,
           updatedAt: new Date().toISOString(),
         };
-        const { job, error } = await this.readingFor(printer.id, printer.printerType, printer.enabled);
+        const reading = await this.readingFor(printer.id, printer.printerType, printer.enabled);
+        const error = reading.error;
+        // A Bambu printer keeps saying FAILED until its next print: once the bed is marked clear it is free again
+        const job: LiveJob =
+          printer.printerType === BambuType && reading.job.state === "error" && base.bedClear
+            ? { ...reading.job, state: "idle", stateText: null }
+            : reading.job;
         const order = error
           ? null
           : await this.heartfeltSyncService.describeFile(job.fileName, job.state).catch(() => null);
@@ -173,7 +184,7 @@ export class LiveStatusService {
   private async jobFor(printerId: number, printerType: number, enabled: boolean): Promise<LiveJob> {
     if (printerType === BambuType) {
       const socket = this.printerSocketStore.getPrinterSocket(printerId) as any;
-      return mapBambuState(enabled && typeof socket?.getLastState === "function" ? socket.getLastState() : null);
+      return mapBambuState(enabled && typeof socket?.getLiveState === "function" ? socket.getLiveState() : null);
     }
     if (printerType === MoonrakerType) {
       const login = await this.printerCache.getLoginDtoAsync(printerId);
@@ -200,14 +211,22 @@ export class LiveStatusService {
       headers: this.headers(apiKey),
       signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
-    if (!res.ok) throw new Error(`Moonraker returned HTTP ${res.status}`);
+    if (!res.ok) {
+      // e.g. 503 "Klippy Host not connected" while the board restarts
+      const reason = await res
+        .json()
+        .then((body) => body?.error?.message)
+        .catch(() => null);
+      throw new Error(typeof reason === "string" && reason ? reason : `Moonraker returned HTTP ${res.status}`);
+    }
     return (await res.json()).result?.status ?? {};
   }
 
   private async moonrakerMeta(printerURL: string, apiKey: string | undefined, filename: string) {
     const key = `${printerURL}|${filename}`;
     const cached = this.metaCache.get(key);
-    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.meta;
+    const ttl = cached?.meta?.estimated_time ? META_TTL_MS : META_RETRY_MS;
+    if (cached && Date.now() - cached.at < ttl) return cached.meta;
     let meta: MoonrakerFileMeta | null = null;
     try {
       const res = await fetch(
@@ -221,6 +240,8 @@ export class LiveStatusService {
     } catch (e) {
       this.logger.debug(`No metadata for ${filename}: ${(e as Error).message}`);
     }
+    // A failed refresh must not take the time left and the picture off the card mid-print
+    meta ??= cached?.meta ?? null;
     this.metaCache.set(key, { at: Date.now(), meta });
     return meta;
   }

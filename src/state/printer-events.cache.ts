@@ -15,6 +15,7 @@ import { LoggerService } from "@/handlers/logger";
 import { PrintJobService } from "@/services/orm/print-job.service";
 import { PrinterCache } from "@/state/printer.cache";
 import { PrinterThumbnailCache } from "@/state/printer-thumbnail.cache";
+import { describeBambuError, isBambuCancel, klipperDownMessage } from "@/services/farm/live-status.mapper";
 import type { CurrentMessageDto } from "@/services/octoprint/dto/websocket/current-message.dto";
 
 export type WsMessageWithoutEventAndPlugin = Exclude<WsMessage, "event" | "plugin">;
@@ -32,6 +33,8 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
   private readonly logger: LoggerService;
   private readonly eventLogs = new Map<number, PrinterEventLogEntry[]>();
   private readonly lastObservedStates = new Map<number, string>();
+  /** Printers whose connection is lost, so each loss and return is logged once however often it retries */
+  private readonly lostConnections = new Set<number>();
   /** Last Klipper print_stats.state and progress per printer, so job tracking acts on transitions only */
   private readonly klipperPrintStates = new Map<number, string>();
   private readonly klipperProgress = new Map<number, number>();
@@ -94,10 +97,14 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
     };
     await this.setKeyValue(printerId, ref);
     this.recordImportantTransition(printerId, payload);
-    if (label === "WS_ERROR" || label === "WS_CLOSED") {
-      this.addLog(printerId, "error", "Printer connection lost", typeof payload === "string" ? payload : undefined);
-    } else if (label === "WS_OPENED") {
-      this.addLog(printerId, "status", "Printer connection restored");
+  }
+
+  private recordConnection(printerId: number, connected: boolean, detail?: unknown) {
+    if (connected) {
+      if (this.lostConnections.delete(printerId)) this.addLog(printerId, "status", "Printer connection restored");
+    } else if (!this.lostConnections.has(printerId)) {
+      this.lostConnections.add(printerId);
+      this.addLog(printerId, "error", "Printer connection lost", typeof detail === "string" ? detail : undefined);
     }
   }
 
@@ -125,31 +132,44 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
   }
 
   private recordImportantTransition(printerId: number, payload: any) {
-    const rawState = payload?.state?.text
-      ?? payload?.status?.print_stats?.state
-      ?? payload?.result?.status?.print_stats?.state
-      ?? payload?.print?.state
-      ?? payload?.print?.gcode_state
-      ?? (typeof payload?.state === "string" ? payload.state : undefined);
-    const flags = payload?.state?.flags ?? payload?.flags ?? {};
-    const paused = flags.paused === true
-      || payload?.status?.pause_resume?.is_paused === true
-      || payload?.result?.status?.pause_resume?.is_paused === true
-      || payload?.pause_resume?.is_paused === true;
+    // The printer's own state first: the OctoPrint-style summary beside it holds whatever text is on its display
+    const klippy = payload?.webhooks?.state;
+    const klipperDown = klippy === "shutdown" || klippy === "error";
+    const native: string | undefined = klipperDown
+      ? "error"
+      : payload?.print && isBambuCancel(payload.print)
+        ? "cancelled"
+        : (payload?.print_stats?.state ?? payload?.print?.gcode_state);
+    // Moonraker's summary: its notify_status_update, sent just before it, has the real state
+    if (!native && payload?.state?.flags && this.klipperPrintStates.has(printerId)) return;
+    const rawState =
+      native ??
+      payload?.state?.text ??
+      payload?.status?.print_stats?.state ??
+      payload?.result?.status?.print_stats?.state ??
+      payload?.print?.state ??
+      (typeof payload?.state === "string" ? payload.state : undefined);
+    const flags = native ? {} : (payload?.state?.flags ?? payload?.flags ?? {});
+    const paused =
+      flags.paused === true ||
+      payload?.status?.pause_resume?.is_paused === true ||
+      payload?.result?.status?.pause_resume?.is_paused === true ||
+      payload?.pause_resume?.is_paused === true;
     const stateText = String(rawState ?? "").toLowerCase();
-    const normalized = paused === true || stateText.includes("pause")
-      ? "paused"
-      : flags.error === true || /error|fail/.test(stateText)
-        ? "error"
-        : flags.finishing === true || /complete|finish|done/.test(stateText)
-          ? "completed"
-          : /cancel|stopp/.test(stateText)
-            ? "stopped"
-            : flags.printing === true || /print|running/.test(stateText)
-              ? "printing"
-              : /idle|standby|ready/.test(stateText)
-                ? "idle"
-                : "";
+    const normalized =
+      paused === true || stateText.includes("pause")
+        ? "paused"
+        : flags.error === true || /error|fail/.test(stateText)
+          ? "error"
+          : flags.finishing === true || /complete|finish|done/.test(stateText)
+            ? "completed"
+            : /cancel|stopp/.test(stateText)
+              ? "stopped"
+              : flags.printing === true || /print|running|prepare|slicing/.test(stateText)
+                ? "printing"
+                : /idle|standby|ready/.test(stateText)
+                  ? "idle"
+                  : "";
     if (!normalized) return;
 
     const previous = this.lastObservedStates.get(printerId);
@@ -158,22 +178,37 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
 
     let type: PrinterEventLogEntry["type"] | undefined;
     if (normalized === "paused") type = "paused";
-    else if (normalized === "printing") type = previous === "paused" ? "resumed" : previous ? undefined : "started";
     else if (normalized === "error") type = "error";
+    // The first state seen after a server start is not an event: that print started or ended earlier
+    else if (!previous) return;
+    else if (normalized === "printing") type = previous === "paused" ? "resumed" : "started";
     else if (normalized === "completed") type = "completed";
     else if (normalized === "stopped") type = "stopped";
     else if (normalized === "idle" && previous && ["printing", "paused"].includes(previous)) type = "stopped";
     if (!type) return;
 
-    const fileName = payload?.job?.file?.path
-      ?? payload?.status?.print_stats?.filename
-      ?? payload?.result?.status?.print_stats?.filename
-      ?? payload?.print?.gcode_file
-      ?? payload?.print?.filename;
-    const message = payload?.error ?? payload?.message ?? payload?.state?.text;
-    const detail = [rawState ? `Printer state: ${rawState}` : undefined, fileName ? `File: ${fileName}` : undefined,
-      type === "error" && message ? `Details: ${message}` : undefined]
-      .filter(Boolean).join(" · ");
+    const fileName =
+      payload?.job?.file?.path ??
+      payload?.print_stats?.filename ??
+      payload?.status?.print_stats?.filename ??
+      payload?.result?.status?.print_stats?.filename ??
+      payload?.print?.subtask_name ??
+      payload?.print?.gcode_file ??
+      payload?.print?.filename;
+    const message =
+      (klipperDown ? klipperDownMessage(payload.webhooks.state_message) : undefined) ??
+      (payload?.print_stats?.message || undefined) ??
+      (payload?.print?.print_error ? describeBambuError(payload.print.print_error) : undefined) ??
+      payload?.error ??
+      payload?.message ??
+      payload?.state?.text;
+    const detail = [
+      rawState ? `Printer state: ${rawState}` : undefined,
+      fileName ? `File: ${fileName}` : undefined,
+      type === "error" && message ? `Details: ${message}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     const titles: Record<PrinterEventLogEntry["type"], string> = {
       paused: "Print paused",
       resumed: "Print resumed",
@@ -188,8 +223,15 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
 
   private addLog(printerId: number, type: PrinterEventLogEntry["type"], title: string, detail?: string) {
     const entries = this.eventLogs.get(printerId) ?? [];
-    entries.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, timestamp: Date.now(), type, title, detail });
-    if (entries.length > PrinterEventsCache.EVENT_LOG_LIMIT) entries.splice(0, entries.length - PrinterEventsCache.EVENT_LOG_LIMIT);
+    entries.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      timestamp: Date.now(),
+      type,
+      title,
+      detail,
+    });
+    if (entries.length > PrinterEventsCache.EVENT_LOG_LIMIT)
+      entries.splice(0, entries.length - PrinterEventsCache.EVENT_LOG_LIMIT);
     this.eventLogs.set(printerId, entries);
   }
 
@@ -198,6 +240,7 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
     for (const id of event.printerIds) {
       this.eventLogs.delete(id);
       this.lastObservedStates.delete(id);
+      this.lostConnections.delete(id);
       this.klipperPrintStates.delete(id);
       this.klipperProgress.delete(id);
     }
@@ -291,15 +334,22 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
   ) {
     const printerId = e.printerId;
     const eventType = e.event;
+    if (eventType === messages.WS_CLOSED || eventType === messages.WS_ERROR) {
+      this.recordConnection(printerId, false, e.payload);
+      return;
+    }
     // https://github.com/mainsail-crew/mainsail/blob/fa61d4ef92 97426a404dd845a1a4d5e4525c43dc/src/components/panels/StatusPanel.vue#L199
     if ([messages.notify_status_update, messages.current].includes(eventType as any)) {
       await this.setEvent(printerId, eventType as "notify_status_update" | "current", e.payload);
       const payload = e.payload as any;
       // notify_status_update carries the Klipper objects themselves ({ print_stats, display_status, ... });
       // "current" is the OctoPrint-style summary and has no print_stats
-      const status = payload?.print_stats ? payload : (payload?.status ?? payload?.result?.status ?? payload?.result ?? {});
+      const status = payload?.print_stats
+        ? payload
+        : (payload?.status ?? payload?.result?.status ?? payload?.result ?? {});
       const state: string | undefined = status?.print_stats?.state;
       if (!state) return;
+      this.recordConnection(printerId, true);
       const filename: string | undefined = status?.print_stats?.filename || undefined;
       const progress = status?.display_status?.progress ?? status?.print_stats?.progress;
 
@@ -392,9 +442,16 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
       return;
     }
 
+    if (e.event === messages.WS_CLOSED) {
+      this.recordConnection(printerId, false, e.payload);
+      return;
+    }
     if (e.event === messages.current) {
       await this.setEvent(printerId, messages.current, e.payload);
       const payload = e.payload as any;
+      // The adapter repeats its last report, marked offline, when the connection drops
+      if (payload?.state?.text === "Offline") return;
+      this.recordConnection(printerId, true);
       const print = payload?.print;
       const percent = print?.mc_percent;
       const filename = print?.gcode_file || print?.subtask_name;
@@ -462,7 +519,12 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
           await this.printJobService.handlePrintCancelled(printerId, "Print stopped");
         }
       } else if ((state === "FAILED" || state === "ERROR") && filename && hasActiveJob) {
-        await this.printJobService.markFailed(printerId, filename, "Error");
+        if (isBambuCancel(print)) {
+          await this.printJobService.handlePrintCancelled(printerId, "Print stopped");
+        } else {
+          const reason = print.print_error ? describeBambuError(print.print_error) : "Error";
+          await this.printJobService.markFailed(printerId, filename, reason);
+        }
       }
     }
   }

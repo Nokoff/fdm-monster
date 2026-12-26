@@ -104,6 +104,8 @@ export const stageIndex = (stage: string | null | undefined) => {
 };
 export const isKnownStage = (stage: string | null | undefined) => STAGE_ORDER.includes(stage ?? "");
 
+/** A stopped print may still be resumed (power loss): its unit is only given up on after this long */
+const ENDED_JOB_GRACE_MS = 15 * 60_000;
 const RETRY_FAILED_DOWNLOAD_MS = 10 * 60_000;
 const PALETTE_REFRESH_MS = 60 * 60_000;
 /** How long after a status event a poll must show the expected stage before the farm flags it */
@@ -318,6 +320,8 @@ export interface LivePrintSample {
   printerId: number;
   state: string;
   fileName: string | null;
+  /** The file of a print that was cancelled or failed */
+  endedFileName?: string | null;
   printerName?: string | null;
   /** Seconds the current print has run, to date a `printing` event from when it started */
   elapsedSeconds?: number | null;
@@ -1096,11 +1100,43 @@ export class HeartfeltSyncService {
     return warnings;
   }
 
+  /**
+   * A printer that stopped a print often no longer names its file, which would leave the unit "printing" for good and
+   * out of the queue. Fills the file in: from the printer when it still knows it, else from the unit it was printing.
+   */
+  private async withEndedFiles(samples: LivePrintSample[]): Promise<LivePrintSample[]> {
+    const out: LivePrintSample[] = [];
+    for (const p of samples) {
+      out.push(p.fileName ? p : { ...p, fileName: p.endedFileName ?? null });
+      if (p.fileName || p.endedFileName || !["cancelled", "error", "idle"].includes(p.state)) continue;
+      const units = await this.unitRepository.find({ where: { printStatus: "printing", printerId: p.printerId } });
+      const files = new Set(units.map((u) => u.printedFileName).filter((f): f is string => !!f));
+      for (const fileName of files) {
+        if (p.state === "cancelled") {
+          out.push({ ...p, fileName });
+          continue;
+        }
+        // Idle or in error says nothing about the print (it may resume after a power cut): go by its job, once that
+        // has been over for a while
+        const job = await this.jobRepository.findOne({
+          where: { printerId: p.printerId, startedAt: Not(IsNull()) },
+          order: { startedAt: "DESC" },
+        });
+        if (!job?.endedAt || job.fileName !== fileName) continue;
+        if (Date.now() - new Date(job.endedAt).getTime() < ENDED_JOB_GRACE_MS) continue;
+        if (job.status === "COMPLETED") out.push({ ...p, state: "complete", fileName });
+        else if (job.status === "CANCELLED" || job.status === "FAILED")
+          out.push({ ...p, state: "cancelled", fileName });
+      }
+    }
+    return out;
+  }
+
   /** Updates units from what the printers are printing now. Returns the refs that changed. */
   async trackPrints(samples: LivePrintSample[]): Promise<string[]> {
     const changed: string[] = [];
     const readAt = new Date();
-    for (const p of samples) {
+    for (const p of await this.withEndedFiles(samples)) {
       if (!p.fileName) continue;
       const match = await this.matchFileName(p.fileName);
       if (!match) continue;
@@ -1122,13 +1158,17 @@ export class HeartfeltSyncService {
             at: readAt,
           });
         }
+        // Another printer still showing an old job of this unit says nothing about the print that is running now
+        const printingElsewhere = u.printStatus === "printing" && !!u.printerId && u.printerId !== p.printerId;
+        if (!running && printingElsewhere) continue;
         const previous = u.printStatus;
         let next: string | null = u.printStatus;
         if (p.state === "printing" || p.state === "paused") next = "printing";
         else if (p.state === "complete" && u.printStatus !== "printed") {
           // A printer keeps showing its last finished job: after the print was cleared (back from a print fix, or
-          // by hand) that same job is not a new print and must not be reported as printed again
-          const sameFinishedJob = !u.printStatus && u.printedFileName === p.fileName && u.printerId === p.printerId;
+          // by hand) or marked failed, that same job is not a new print and must not be reported as printed again
+          const sameFinishedJob =
+            u.printStatus !== "printing" && u.printedFileName === p.fileName && u.printerId === p.printerId;
           if (!sameFinishedJob) next = "printed";
         } else if ((p.state === "error" || p.state === "cancelled") && u.printStatus === "printing") next = "failed";
         if (next === u.printStatus && u.printerId === p.printerId) continue;

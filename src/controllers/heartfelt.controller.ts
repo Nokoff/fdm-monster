@@ -243,7 +243,8 @@ export class HeartfeltController {
           .filter(
             (u) =>
               !u.removed &&
-              u.stage === "ready_for_print" &&
+              // A failed print stays at Printing on the website: it needs printing again
+              (u.stage === "ready_for_print" || (u.stage === "printing" && u.printStatus === "failed")) &&
               u.fileState === "ready" &&
               (u.printStatus === null || u.printStatus === "failed") &&
               !["QUEUED", "PRINTING", "PAUSED"].includes(u.jobStatus ?? "") &&

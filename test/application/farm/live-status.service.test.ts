@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { LiveStatusService } from "@/services/farm/live-status.service";
-import { MoonrakerType } from "@/services/printer-api.interface";
+import { BambuMqttAdapter } from "@/services/bambu/bambu-mqtt.adapter";
+import { BambuType, MoonrakerType } from "@/services/printer-api.interface";
 
 const answer = () =>
   new Response(JSON.stringify({ result: { status: { print_stats: { state: "standby", filename: "" } } } }));
@@ -77,5 +78,63 @@ describe(LiveStatusService.name, () => {
     service.staleAfterMs = 0;
     await tick();
     expect((await service.listLive())[1]).toMatchObject({ online: false, error: "Printer not responding" });
+  });
+
+  it("asks again soon for the slicer data of a file Klipper has not read yet", async () => {
+    let scanned = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.includes("/metadata")
+          ? new Response(JSON.stringify({ result: scanned ? { estimated_time: 3600 } : {} }))
+          : new Response(
+              JSON.stringify({ result: { status: { print_stats: { state: "printing", filename: "a.gcode" } } } }),
+            ),
+      ),
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const service = makeService();
+      expect((await service.listLive())[0].remainingSeconds).toBeNull();
+      scanned = true;
+      vi.setSystemTime(Date.now() + 30_000);
+      expect((await service.listLive())[0].remainingSeconds).toBe(3600);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says why Moonraker refused", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response('{"error":{"message":"Klippy Host not connected"}}', { status: 503 })),
+    );
+    expect((await makeService().listLive())[0]).toMatchObject({ online: false, error: "Klippy Host not connected" });
+  });
+
+  it("frees a failed Bambu printer once its bed is marked clear", async () => {
+    const service = makeService();
+    const failed = { gcode_state: "FAILED", print_error: 0x03008016, subtask_name: "Benchy" };
+    let states: any[] = [];
+    Object.assign(service as any, {
+      printerCache: { listCachedPrinters: async () => [{ id: 1, name: "P1S", printerType: BambuType, enabled: true }] },
+      printerSocketStore: { getPrinterSocket: () => ({ getLiveState: () => failed }) },
+      farmStateRepository: { find: async () => states },
+    });
+    expect((await service.listLive())[0]).toMatchObject({ state: "error", bedClear: false });
+    states = [{ printerId: 1, bedClear: true }];
+    expect((await service.listLive())[0]).toMatchObject({ state: "idle", stateText: null });
+  });
+});
+
+describe("a Bambu printer that dropped off the network", () => {
+  it("keeps its last report through a short drop only", () => {
+    const adapter = new BambuMqttAdapter({} as any, () => ({}) as any, {} as any) as any;
+    adapter.lastState = { gcode_state: "RUNNING" };
+    expect(adapter.getLiveState()).toEqual({ gcode_state: "RUNNING" });
+    adapter.disconnectedAt = Date.now() - 5_000;
+    expect(adapter.getLiveState()).not.toBeNull();
+    adapter.disconnectedAt = Date.now() - 60_000;
+    expect(adapter.getLiveState()).toBeNull();
   });
 });
