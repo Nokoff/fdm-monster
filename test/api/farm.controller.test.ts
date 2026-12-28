@@ -207,6 +207,15 @@ describe(FarmController.name, () => {
     expect(res.body).toEqual([{ printerId: id, jobId: own.id, fileName: "mine.gcode.3mf", source: "printer-queue" }]);
   });
 
+  it("goes on to the next job when the first one has no stored file", async () => {
+    const id = await createPrinter("Blocked queue");
+    await readyPrinter(id);
+    await addJob({ fileName: "gone.gcode", printerId: id, queuePosition: 0, fileStorageId: null as any });
+    const next = await addJob({ fileName: "next.gcode.3mf", printerId: id, queuePosition: 1 });
+    const res = await request.post(`${base}/dispatch`).expect(200);
+    expect(res.body).toEqual([{ printerId: id, jobId: next.id, fileName: "next.gcode.3mf", source: "printer-queue" }]);
+  });
+
   it("does not dispatch without a cleared bed or with auto-dispatch off", async () => {
     const id = await createPrinter("Not ready");
     await addJob({ metadata: { printerModel: "Bambu Lab P1S" } as any });

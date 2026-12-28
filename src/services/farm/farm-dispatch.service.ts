@@ -284,20 +284,24 @@ export class FarmDispatchService {
     if (await this.isBusy(state.printerId)) return null;
 
     let source: DispatchResult["source"] = "printer-queue";
-    let job = await this.printQueueService.getNextInQueue(state.printerId);
+    // A job without a stored file cannot be sent; it must not hold up the ones behind it
+    let job = await this.jobRepository.findOne({
+      where: {
+        printerId: state.printerId,
+        status: "QUEUED",
+        queuePosition: Not(IsNull()),
+        fileStorageId: Not(IsNull()),
+      },
+      order: { queuePosition: "ASC" },
+    });
     if (!job) {
       source = "farm-pool";
-      job = (await this.listPool()).find((j) => poolJobFits(j.metadata, state)) ?? null;
+      job = (await this.listPool()).find((j) => j.fileStorageId && poolJobFits(j.metadata, state)) ?? null;
       if (!job) return null;
       job.printerId = state.printerId;
       job.printerName = printer.name;
       await this.jobRepository.save(job);
     }
-    if (!job.fileStorageId) {
-      this.logger.warn(`Skipping job ${job.id} for printer ${state.printerId}: no stored file`);
-      return null;
-    }
-
     // Fail closed: the bed is considered used from the moment we send a job
     await this.markBedUsed(state.printerId, `Dispatched job ${job.id}`);
     await this.printQueueService.submitToPrinter(state.printerId, job.id);

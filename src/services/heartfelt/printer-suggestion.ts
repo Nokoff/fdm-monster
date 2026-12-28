@@ -202,9 +202,10 @@ function sentText(b: SentBacklog) {
 }
 
 function minutes(s: number) {
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
-  const h = Math.floor(s / 3600);
-  const m = Math.round((s % 3600) / 60);
+  if (s < 3570) return `${Math.max(1, Math.round(s / 60))} min`;
+  const total = Math.round(s / 60);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
   return m ? `${h} h ${m} min` : `${h} h`;
 }
 
