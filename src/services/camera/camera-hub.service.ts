@@ -32,6 +32,8 @@ interface Channel {
   holds: number;
   lastFrame?: Buffer;
   lastFrameAt?: number;
+  /** Last error logged, so a camera that stays off is logged once, not every few seconds */
+  loggedError?: string;
   stopTimer?: NodeJS.Timeout;
 }
 
@@ -200,13 +202,18 @@ export class CameraHubService {
     this.logger.log(`Starting ${config.sourceType} camera source for camera ${cameraId} (printer ${config.printerId})`);
     channel.source.start({
       onFrame: (frame) => this.onFrame(channel, frame),
-      onError: (e) => this.logger.warn(`Camera ${cameraId} source error: ${e.message}`),
+      onError: (e) => {
+        if (channel.loggedError === e.message) return;
+        channel.loggedError = e.message;
+        this.logger.warn(`Camera ${cameraId} source error: ${e.message}`);
+      },
     });
     return channel;
   }
 
   private onFrame(channel: Channel, frame: Buffer) {
     channel.lastFrame = frame;
+    channel.loggedError = undefined;
     channel.lastFrameAt = Date.now();
     for (const viewer of channel.viewers) this.writeFrame(viewer, frame);
     const waiters = [...channel.waiters];

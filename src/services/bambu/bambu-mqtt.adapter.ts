@@ -84,6 +84,7 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
   /** When the connection dropped; null while connected */
   private disconnectedAt: number | null = null;
   private isConnecting = false;
+  private connectionTimeout?: NodeJS.Timeout;
   private eventsAllowed = true;
   private sequenceIdCounter = 10;
   private isFirstMessage = true;
@@ -178,6 +179,12 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       return;
     }
 
+    if (this.mqttClient) {
+      // It keeps trying by itself; a second client would take up another of the printer's few connections
+      this.logger.debug("MQTT client is already reconnecting");
+      return;
+    }
+
     this.host = host;
     this.accessCode = accessCode;
     this.serial = serial;
@@ -189,7 +196,8 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
 
     this.logger.log(`Connecting to Bambu MQTT at ${mqttUrl}`);
 
-    const connectionTimeout = setTimeout(() => {
+    clearTimeout(this.connectionTimeout);
+    this.connectionTimeout = setTimeout(() => {
       this.isConnecting = false;
       this.updateSocketState(SOCKET_STATE.error);
       this.logger.error("MQTT connection timeout - will keep trying to reconnect");
@@ -206,7 +214,7 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
       });
 
       this.mqttClient.on("connect", () => {
-        clearTimeout(connectionTimeout);
+        clearTimeout(this.connectionTimeout);
         this.isConnecting = false;
         this.disconnectedAt = null;
         this.updateSocketState(SOCKET_STATE.authenticated);
@@ -283,7 +291,7 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
         }
       });
     } catch (error) {
-      clearTimeout(connectionTimeout);
+      clearTimeout(this.connectionTimeout);
       this.isConnecting = false;
       this.updateSocketState(SOCKET_STATE.error);
       this.logger.error("Failed to create MQTT client:", error);
@@ -300,17 +308,10 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
     this.logger.log("Disconnecting MQTT");
     this.updateSocketState(SOCKET_STATE.closed);
 
-    return new Promise<void>((resolve) => {
-      if (this.mqttClient?.connected) {
-        this.mqttClient.end(false, {}, () => {
-          this.cleanup();
-          resolve();
-        });
-      } else {
-        this.cleanup();
-        resolve();
-      }
-    });
+    // Let go of the client first: its end is confirmed later, when a new one may already be in use
+    const client = this.mqttClient;
+    this.cleanup();
+    await new Promise<void>((resolve) => client.end(!client.connected, {}, () => resolve()));
   }
 
   getLastState(): PrintData | null {
@@ -474,6 +475,9 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
 
   resetSocketState(): void {
     this.lastState = null;
+    // The reconnect task only picks up an unopened socket
+    this.updateSocketState(SOCKET_STATE.unopened);
+    this.updateApiState(API_STATE.unset);
   }
 
   private updateSocketState(state: SocketState): void {
@@ -626,8 +630,11 @@ export class BambuMqttAdapter implements IWebsocketAdapter {
     for (const pending of [...this.pendingReplies.values()]) pending.settle(null);
     if (this.mqttClient) {
       this.mqttClient.removeAllListeners();
+      // A late error event with no listener would be thrown as an uncaught exception
+      this.mqttClient.on("error", () => {});
       this.mqttClient = null;
     }
+    clearTimeout(this.connectionTimeout);
     this.isConnecting = false;
     this.lastState = null;
   }

@@ -61,6 +61,9 @@ export type SubscriptionType = IdleTimeoutObject &
   MotionReportObject &
   SystemStatsObject;
 
+/** Longest silence before a connection counts as dead */
+const SILENT_SOCKET_MS = 30_000;
+
 export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter implements IWebsocketAdapter {
   readonly printerType = 1;
   socketState: SocketState = SOCKET_STATE.unopened;
@@ -80,6 +83,11 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   };
   protected logger: LoggerService;
   private socketURL?: URL;
+  private connectionId?: number;
+  private lastSetupAt = 0;
+  private openedAt = 0;
+  /** Time between attempts to reach a printer that is off or dropped its connection */
+  reopenDelayMs = 15_000;
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -120,12 +128,13 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
     };
   }
 
+  /** The connection dropped or the printer could not be reached: nothing else tries again */
   needsReopen() {
-    return false;
+    return !this.socket && this.isClosedOrAborted() && Date.now() - this.lastSetupAt >= this.reopenDelayMs;
   }
 
   needsSetup() {
-    return this.socketState === SOCKET_STATE.unopened;
+    return !this.socket && this.socketState === SOCKET_STATE.unopened;
   }
 
   needsReauth() {
@@ -153,6 +162,8 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
       throw new Error(`Socket already exists by printerId, ignoring open request`);
     }
 
+    this.openedAt = Date.now();
+    this.lastMessageReceivedTimestamp = null;
     super.open(this.socketURL);
   }
 
@@ -161,8 +172,24 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
     super.close();
   }
 
+  /**
+   * Moonraker sends every client a message each second, so silence means the connection is dead, e.g. the printer lost
+   * power without closing it. Nothing is written to the socket, so it would otherwise stay open for good.
+   */
+  dropSilentSocket() {
+    const lastSign = this.lastMessageReceivedTimestamp ?? this.openedAt;
+    if (!this.socket || Date.now() - lastSign < SILENT_SOCKET_MS) return;
+    this.logger.warn(`Printer (${this.printerId}) websocket went silent, connecting again`);
+    const socket = this.socket;
+    delete this.socket;
+    socket.terminate();
+    this.setSocketState(SOCKET_STATE.closed);
+  }
+
   async setupSocketSession(): Promise<void> {
-    this.resetSocketState();
+    this.lastSetupAt = Date.now();
+    // An open socket stays in use, and an unreachable printer keeps showing as such until it answers
+    if (!this.socket && !this.isClosedOrAborted()) this.resetSocketState();
 
     // Can 404 or 503
     // const oneshot = await this.client.getAccessOneshotToken(this.login);
@@ -179,11 +206,14 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
     this.setApiState(API_STATE.responding);
 
     await this.updateCurrentStateSafely();
+    // Deleted or disabled while waiting for the printer
+    if (!this.eventEmittingAllowed) return;
 
     if (this.refreshPrinterObjectsInterval) {
       clearInterval(this.refreshPrinterObjectsInterval);
     }
     this.refreshPrinterObjectsInterval = setInterval(async () => {
+      this.dropSilentSocket();
       await this.updateCurrentStateSafely();
     }, 15000);
   }
@@ -212,24 +242,35 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   protected async afterOpened(_: WsEvent): Promise<void> {
     this.setSocketState(SOCKET_STATE.opened);
 
-    const response = await this.sendRequest<ConnectionIdentifyResponseDto, ConnectionIdentifyDto>({
-      jsonrpc: "2.0",
-      method: "server.connection.identify",
-      params: {
-        client_name: "FDM Monster",
-        version: this.serverVersion,
-        type: "other",
-        url: AppConstants.githubUrl,
-      },
-      id: 1,
-    });
+    try {
+      const response = await this.sendRequest<ConnectionIdentifyResponseDto, ConnectionIdentifyDto>({
+        jsonrpc: "2.0",
+        method: "server.connection.identify",
+        params: {
+          client_name: "FDM Monster",
+          version: this.serverVersion,
+          type: "other",
+          url: AppConstants.githubUrl,
+        },
+        id: 1,
+      });
+      this.connectionId = response.result.connection_id;
+    } catch (e) {
+      this.logger.error(`Could not identify to Moonraker: ${(e as Error).message}`);
+      return;
+    }
+    await this.subscribe();
+  }
 
+  /** Asks for live updates of the printer objects. Klipper forgets this when it restarts. */
+  private async subscribe(): Promise<void> {
+    if (!this.socket || this.connectionId === undefined) return;
     try {
       const query: Partial<Record<KnownPrinterObject, []>> = this.subscriptionObjects;
 
       const result = await this.moonrakerClient.postSubscribePrinterObjects<PrinterObjectsQueryDto<SubscriptionType>>(
         this.login,
-        response.result.connection_id,
+        this.connectionId,
         query,
       );
       this.printerObjects = result.data.result;
@@ -286,7 +327,8 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
     }
     if (eventName === "notify_klippy_ready") {
       this.logger.log("Received notify_klippy_ready, reloading Moonraker printer objects");
-      return await this.setupSocketSession();
+      await this.setupSocketSession();
+      return await this.subscribe();
     }
     if (eventName === "notify_klippy_disconnected") {
       this.logger.log("Received notify_klippy_disconnected, reloading Moonraker printer objects");
@@ -307,7 +349,9 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
       const [data, eventtime] = (event as NotifyStatusUpdate<SubscriptionType>).params!;
 
       const subState = Object.keys(data)[0] as keyof SubscriptionType;
-      if (Object.keys((this.printerObjects as PrinterObjectsQueryDto<SubscriptionType>).status).includes(subState)) {
+      if (
+        Object.keys((this.printerObjects as PrinterObjectsQueryDto<SubscriptionType>).status ?? {}).includes(subState)
+      ) {
         // Moonraker sends only the changed fields of each object (e.g. print_stats: { print_duration }), so merge per
         // object; a shallow merge drops print_stats.state and every Klipper printer then reads as offline
         const status = { ...this.printerObjects.status } as Record<string, any>;
@@ -331,12 +375,15 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   }
 
   protected async afterClosed(event: any) {
+    // A socket that was already replaced or closed on purpose; it must not take the new one down
+    if (event?.target && event.target !== this.socket) return;
     this.setSocketState("closed");
     delete this.socket;
     await this.emitEvent(WsMessage.WS_CLOSED, "connection closed");
   }
 
   protected async onError(error: any) {
+    if (error?.target && error.target !== this.socket) return;
     this.setSocketState("error");
     await this.emitEvent(WsMessage.WS_ERROR, error?.length ? error : "connection error");
   }

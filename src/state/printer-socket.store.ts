@@ -126,9 +126,12 @@ export class PrinterSocketStore {
           const promise = socket
             .setupSocketSession()
             .then(() => {
+              // Deleted or disabled while waiting for the printer
+              if (this.printerSocketAdaptersById.get(socket.printerId!) !== socket) return;
               socket.open();
             })
-            .catch();
+            // One unreachable printer must not cut the round short for the others
+            .catch((e) => this.logger.warn(`Printer ${socket.printerId} could not connect: ${errorSummary(e)}`));
           promisesOpenSocket.push(promise);
         }
       } catch (e) {
