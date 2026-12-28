@@ -26,6 +26,8 @@ describe("PrinterEventsCache Klipper job tracking", () => {
       markFinished: vi.fn().mockResolvedValue(null),
       markFailed: vi.fn().mockResolvedValue(null),
       handlePrintCancelled: vi.fn().mockResolvedValue(null),
+      getActivePrintJob: vi.fn().mockResolvedValue(null),
+      markAsUnknown: vi.fn().mockResolvedValue(null),
     };
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     cache = new PrinterEventsCache(
@@ -110,6 +112,38 @@ describe("PrinterEventsCache Klipper job tracking", () => {
         .map((e) => e.title)
         .reverse(),
     ).toEqual(["Print started", "Print stopped", "Print started", "Printer error"]);
+  });
+
+  describe("a job left open from before a server restart", () => {
+    const old = { id: 5, fileName: "part.gcode", startedAt: new Date(Date.now() - 3_600_000) };
+
+    it.each([
+      ["complete", "part.gcode", "markFinished"],
+      ["cancelled", "part.gcode", "handlePrintCancelled"],
+      ["error", "part.gcode", "markFailed"],
+      ["complete", "other.gcode", "markAsUnknown"],
+      ["standby", "", "markAsUnknown"],
+    ])("is closed when the printer reports %s (%s)", async (state, filename, method) => {
+      jobs.getActivePrintJob.mockResolvedValue(old);
+      await send({ state, filename });
+      await send({ state, filename });
+      for (const m of ["markFinished", "handlePrintCancelled", "markFailed", "markAsUnknown"]) {
+        expect(jobs[m]).toHaveBeenCalledTimes(m === method ? 1 : 0);
+      }
+    });
+
+    it("leaves a job the farm has just sent alone", async () => {
+      jobs.getActivePrintJob.mockResolvedValue({ ...old, startedAt: new Date(Date.now() + 1000) });
+      await send({ state: "complete", filename: "part.gcode" });
+      expect(jobs.markFinished).not.toHaveBeenCalled();
+    });
+  });
+
+  it("starts the next job when the file changed while the connection was lost", async () => {
+    await send({ state: "printing", filename: "a.gcode" });
+    await send({ state: "printing", filename: "b.gcode" });
+    await send({ state: "printing", filename: "b.gcode" });
+    expect(jobs.markStarted.mock.calls.map((c) => c[1])).toEqual(["a.gcode", "b.gcode"]);
   });
 
   it("starts the job when the printer starts printing", async () => {

@@ -11,6 +11,7 @@ import { PrinterSocketStore } from "@/state/printer-socket.store";
 import { SOCKET_STATE } from "@/shared/dtos/socket-state.type";
 import { API_STATE } from "@/shared/dtos/api-state.type";
 import { captureException } from "@sentry/node";
+import type { PrintJobFailedEvent } from "@/services/orm/print-job.service";
 
 export interface QueuedJob {
   id: number;
@@ -371,7 +372,15 @@ export class PrintQueueService implements IPrintQueueService {
           job.statusReason = `Print submission failed: ${error instanceof Error ? error.message : "Unknown error"}`;
           job.endedAt = new Date();
           await this.printJobRepository.save(job);
-          this.logger.log(`Updated job ${jobId} status to FAILED (still in queue for retry)`);
+          this.logger.log(`Updated job ${jobId} status to FAILED`);
+          // Without this nobody hears that the printer is standing still
+          this.eventEmitter2.emit("printJob.failed", {
+            jobId,
+            printerId,
+            fileName: job.fileName,
+            reason: job.statusReason,
+            failedAt: job.endedAt,
+          } as PrintJobFailedEvent);
         }
       } catch (updateError) {
         this.logger.error(`Failed to update job ${jobId} status after submission error`, updateError);

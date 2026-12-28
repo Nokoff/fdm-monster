@@ -65,7 +65,28 @@ beforeEach(() => {
 describe(NotificationController.name, () => {
   it("lists the supported events", async () => {
     const res = await request.get(`${base}/events`);
-    expect(res.body).toEqual(["print.started", "print.completed", "print.failed", "print.cancelled"]);
+    expect(res.body).toEqual(["print.started", "print.completed", "print.failed", "print.cancelled", "print.paused"]);
+  });
+
+  it("tells about a pause only when it lasts", async () => {
+    const created = await request.post(`${base}/channels`).send({
+      name: "pauses",
+      type: "webhook",
+      events: ["print.paused"],
+      attachSnapshot: false,
+      config: { url: capture.url },
+    });
+    notificationService.pauseHoldMs = 80;
+    const state = (s: string, previous: string) =>
+      eventEmitter.emit("printerState.changed", { printerId: 1, state: s, previous, reason: "Filament runout" });
+    state("paused", "printing");
+    state("printing", "paused");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(capture.requests).toHaveLength(0);
+    state("paused", "printing");
+    await vi.waitFor(() => expect(capture.requests).toHaveLength(1));
+    expect(capture.requests[0].body.toString()).toContain("Filament runout");
+    await request.delete(`${base}/channels/${created.body.id}`);
   });
 
   it("validates channel input per type", async () => {
@@ -88,7 +109,7 @@ describe(NotificationController.name, () => {
     });
     expect(created.statusCode).toBe(200);
     expect(created.body.config.botToken).toBe("••••OKEN");
-    expect(created.body.events).toEqual(["print.completed", "print.failed", "print.cancelled"]);
+    expect(created.body.events).toEqual(["print.completed", "print.failed", "print.cancelled", "print.paused"]);
 
     const updated = await request
       .put(`${base}/channels/${created.body.id}`)

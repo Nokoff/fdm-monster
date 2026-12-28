@@ -21,6 +21,20 @@ import type { CurrentMessageDto } from "@/services/octoprint/dto/websocket/curre
 export type WsMessageWithoutEventAndPlugin = Exclude<WsMessage, "event" | "plugin">;
 export type PrinterEventsCacheDto = Record<WsMessageWithoutEventAndPlugin, any>;
 
+export const printerStateChanged = "printerState.changed";
+
+/** The printer went from one state to another, e.g. printing to paused */
+export interface PrinterStateChangedEvent {
+  printerId: number;
+  state: string;
+  previous?: string;
+  fileName?: string;
+  /** Why, in the printer's own words */
+  reason?: string;
+}
+
+const baseName = (path?: string | null) => (path ?? "").split("/").pop() ?? "";
+
 export type PrinterEventLogEntry = {
   id: string;
   timestamp: number;
@@ -38,6 +52,8 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
   /** Last Klipper print_stats.state and progress per printer, so job tracking acts on transitions only */
   private readonly klipperPrintStates = new Map<number, string>();
   private readonly klipperProgress = new Map<number, number>();
+  private readonly klipperFiles = new Map<number, string>();
+  private readonly createdAt = Date.now();
   private static readonly EVENT_LOG_LIMIT = 200;
 
   constructor(
@@ -176,6 +192,26 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
     if (previous === normalized) return;
     this.lastObservedStates.set(printerId, normalized);
 
+    const fileName =
+      payload?.job?.file?.path ??
+      payload?.print_stats?.filename ??
+      payload?.status?.print_stats?.filename ??
+      payload?.result?.status?.print_stats?.filename ??
+      payload?.print?.subtask_name ??
+      payload?.print?.gcode_file ??
+      payload?.print?.filename;
+    const reason: string | undefined =
+      (klipperDown ? klipperDownMessage(payload.webhooks.state_message) : undefined) ??
+      (payload?.print_stats?.message || undefined) ??
+      (payload?.print?.print_error ? describeBambuError(payload.print.print_error) : undefined);
+    this.eventEmitter2.emit(printerStateChanged, {
+      printerId,
+      state: normalized,
+      previous,
+      fileName: fileName || undefined,
+      reason,
+    } satisfies PrinterStateChangedEvent);
+
     let type: PrinterEventLogEntry["type"] | undefined;
     if (normalized === "paused") type = "paused";
     else if (normalized === "error") type = "error";
@@ -187,21 +223,7 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
     else if (normalized === "idle" && previous && ["printing", "paused"].includes(previous)) type = "stopped";
     if (!type) return;
 
-    const fileName =
-      payload?.job?.file?.path ??
-      payload?.print_stats?.filename ??
-      payload?.status?.print_stats?.filename ??
-      payload?.result?.status?.print_stats?.filename ??
-      payload?.print?.subtask_name ??
-      payload?.print?.gcode_file ??
-      payload?.print?.filename;
-    const message =
-      (klipperDown ? klipperDownMessage(payload.webhooks.state_message) : undefined) ??
-      (payload?.print_stats?.message || undefined) ??
-      (payload?.print?.print_error ? describeBambuError(payload.print.print_error) : undefined) ??
-      payload?.error ??
-      payload?.message ??
-      payload?.state?.text;
+    const message = reason ?? payload?.error ?? payload?.message ?? payload?.state?.text;
     const detail = [
       rawState ? `Printer state: ${rawState}` : undefined,
       fileName ? `File: ${fileName}` : undefined,
@@ -243,6 +265,7 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
       this.lostConnections.delete(id);
       this.klipperPrintStates.delete(id);
       this.klipperProgress.delete(id);
+      this.klipperFiles.delete(id);
     }
   }
 
@@ -358,8 +381,14 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
       const previous = this.klipperPrintStates.get(printerId);
       this.klipperPrintStates.set(printerId, state);
       const wasPrinting = previous === "printing" || previous === "paused";
+      if (!previous && !["printing", "paused"].includes(state)) {
+        await this.settleOldKlipperJob(printerId, state, filename, status?.print_stats?.message);
+      }
 
-      if (state === "printing" && filename && previous !== "printing") {
+      // Another file under the same state: that print ended and the next one started while we were not connected
+      const nextPrint = !!filename && filename !== this.klipperFiles.get(printerId);
+      if (filename) this.klipperFiles.set(printerId, filename);
+      if (state === "printing" && filename && (previous !== "printing" || nextPrint)) {
         this.klipperProgress.delete(printerId);
         const printerName = await this.getPrinterName(printerId);
         const job = await this.printJobService.markStarted(printerId, filename, printerName);
@@ -394,6 +423,27 @@ export class PrinterEventsCache extends KeyDiffCache<PrinterEventsCacheDto> {
         const message = status?.print_stats?.message || status?.display_status?.message || "Printer error";
         await this.printJobService.markFailed(printerId, filename ?? "", message);
       }
+    }
+  }
+
+  /**
+   * The first report after a server start, from a printer that is not printing: a job still open from before then
+   * ended while the server was down. Left open, the printer would count as busy for good, so its bed could not be
+   * marked clear and nothing would be dispatched to it.
+   */
+  private async settleOldKlipperJob(printerId: number, state: string, filename?: string, message?: string) {
+    const job = await this.printJobService.getActivePrintJob(printerId);
+    if (!job?.startedAt || new Date(job.startedAt).getTime() >= this.createdAt) return;
+    const sameFile = baseName(job.fileName) === baseName(filename);
+    if (state === "complete" && sameFile) {
+      const finished = await this.printJobService.markFinished(printerId, filename!);
+      if (finished) await this.printerThumbnailCache.handleJobCompleted(printerId, finished.id);
+    } else if (state === "cancelled" && sameFile) {
+      await this.printJobService.handlePrintCancelled(printerId, "Print cancelled on the printer");
+    } else if (state === "error") {
+      await this.printJobService.markFailed(printerId, filename ?? "", message || "Printer error");
+    } else {
+      await this.printJobService.markAsUnknown(job.id, "The print ended while the farm server was not running");
     }
   }
 

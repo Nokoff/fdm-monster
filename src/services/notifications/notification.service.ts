@@ -15,6 +15,8 @@ import type {
   PrintJobFailedEvent,
   PrintJobStartedEvent,
 } from "@/services/orm/print-job.service";
+import { printerStateChanged, type PrinterStateChangedEvent } from "@/state/printer-events.cache";
+import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import {
   MASK_PREFIX,
   NotificationEvent,
@@ -59,6 +61,9 @@ export class NotificationService {
   private readonly cameraRepository: Repository<CameraStream>;
   senders: Record<string, NotificationSender> = defaultSenders;
   snapshotTimeoutMs = 8000;
+  /** A pause shorter than this is not worth a message */
+  pauseHoldMs = 60_000;
+  private readonly pendingPauses = new Map<number, NodeJS.Timeout>();
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -66,6 +71,7 @@ export class NotificationService {
     eventEmitter2: EventEmitter2,
     private readonly printerCache: PrinterCache,
     private readonly cameraHubService: CameraHubService,
+    private readonly powerLossResumeService: PowerLossResumeService,
   ) {
     this.logger = loggerFactory(NotificationService.name);
     this.repository = typeormService.getDataSource().getRepository(NotificationChannel);
@@ -91,6 +97,40 @@ export class NotificationService {
     eventEmitter2.on("printJob.cancelled", (e: PrintJobCancelledEvent) =>
       this.dispatchSafe(NotificationEvent.PrintCancelled, e.printerId, { jobId: e.jobId, fileName: e.fileName }),
     );
+    eventEmitter2.on(printerStateChanged, (e: PrinterStateChangedEvent) => {
+      this.onPrinterState(e).catch((err) =>
+        this.logger.error(`Pause notification for printer ${e.printerId} failed: ${(err as Error).message}`),
+      );
+    });
+  }
+
+  /**
+   * A paused print, or one whose Klipper shut down, waits for someone. The message is held back a little, so a pause
+   * that auto-resume (or someone at the printer) clears sends nothing.
+   */
+  private async onPrinterState(e: PrinterStateChangedEvent) {
+    clearTimeout(this.pendingPauses.get(e.printerId));
+    this.pendingPauses.delete(e.printerId);
+    const stopped = e.state === "error" && (e.previous === "printing" || e.previous === "paused");
+    if (e.state !== "paused" && !stopped) return;
+    const send = () => {
+      this.pendingPauses.delete(e.printerId);
+      this.dispatchSafe(NotificationEvent.PrintPaused, e.printerId, { fileName: e.fileName, reason: e.reason });
+    };
+    const timer = setTimeout(send, this.pauseHoldMs);
+    timer.unref();
+    this.pendingPauses.set(e.printerId, timer);
+
+    const s = await this.powerLossResumeService.getSettings();
+    const waits = [s.tangleAutoResume ? s.tangleDelaySeconds : 0, s.feederAutoResume ? s.feederDelaySeconds : 0];
+    const hold = Math.max(...waits) * 1000 + 30_000;
+    // Still the same pause, and auto-resume needs longer than the usual hold
+    if (hold > this.pauseHoldMs && Math.max(...waits) > 0 && this.pendingPauses.get(e.printerId) === timer) {
+      clearTimeout(timer);
+      const later = setTimeout(send, hold);
+      later.unref();
+      this.pendingPauses.set(e.printerId, later);
+    }
   }
 
   // ---- CRUD -------------------------------------------------------------------------------------
@@ -213,6 +253,14 @@ export class NotificationService {
         };
       case NotificationEvent.PrintCancelled:
         return { ...common, title: `⏹️ ${printerName} print cancelled`, body: file!, tags: ["stop_button"] };
+      case NotificationEvent.PrintPaused:
+        return {
+          ...common,
+          title: `⏸️ ${printerName} is waiting for you`,
+          body: `${file}\nPaused${details.reason ? `: ${details.reason}` : ""}`,
+          tags: ["pause_button", "warning"],
+          urgent: true,
+        };
     }
   }
 

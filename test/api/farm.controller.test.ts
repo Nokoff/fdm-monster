@@ -157,6 +157,22 @@ describe(FarmController.name, () => {
     expect(pool.map((j: any) => j.fileName)).toEqual(["x1c.gcode.3mf", "unknown.gcode"]);
   });
 
+  it("reports a job that could not be sent to its printer as a failed print", async () => {
+    const id = await createPrinter("Unreachable");
+    const job = await addJob({ printerId: id, fileStorageId: "missing-file" });
+    submitSpy.mockRestore();
+    const failed = vi.fn();
+    eventEmitter.on("printJob.failed", failed);
+    await printQueueService.submitToPrinter(id, job.id);
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+    eventEmitter.off("printJob.failed", failed);
+    expect(failed.mock.calls[0][0]).toMatchObject({
+      jobId: job.id,
+      printerId: id,
+      reason: expect.stringContaining("Print submission failed"),
+    });
+  });
+
   it("skips pool jobs outside a printer's colour range", async () => {
     const id = await createPrinter("Single colour A1");
     await readyPrinter(id, "A1 mini");
