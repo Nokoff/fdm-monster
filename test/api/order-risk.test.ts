@@ -122,6 +122,31 @@ describe("orders at risk", () => {
     });
   });
 
+  it("keeps the working hours in the settings, and uses new ones at once", async () => {
+    const url = `${AppConstants.apiRoute}/farm/attended-hours`;
+    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 7, to: 21 });
+    const forecast = app.container.resolve<OrderForecastService>(DITokens.orderForecastService);
+    const before = await forecast.forecast();
+    expect(await forecast.forecast()).toBe(before);
+
+    expect((await app.request.put(url).send({ from: 8, to: 24 }).expect(200)).body).toEqual({ from: 8, to: 24 });
+    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 8, to: 24 });
+    expect(await forecast.forecast()).not.toBe(before);
+
+    for (const bad of [
+      { from: 9, to: 9 },
+      { from: 18, to: 8 },
+      { from: 0, to: 25 },
+      { from: 7.5, to: 20 },
+      { from: 8 },
+    ]) {
+      await app.request.put(url).send(bad).expect(400);
+    }
+    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 8, to: 24 });
+    await app.request.put(url).send({ from: 7, to: 21 }).expect(200);
+    (forecast as any).cached = null;
+  });
+
   it("works the forecast out from the live farm and the stored orders", async () => {
     const day = new Date();
     const today = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;

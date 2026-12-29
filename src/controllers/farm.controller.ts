@@ -8,6 +8,7 @@ import { validateInput } from "@/handlers/validators";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FarmCostingService } from "@/services/farm/farm-costing.service";
 import { calculateCost } from "@/services/farm/cost-calculator";
+import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
@@ -35,6 +36,9 @@ const defectDetectionSchema = z
   .refine((v) => v.enabled !== undefined || v.spaghetti !== undefined || v.bedCheck !== undefined, {
     message: "Give enabled, spaghetti or bedCheck",
   });
+const attendedHoursSchema = z
+  .object({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) })
+  .refine((v) => v.from < v.to, { message: "The end must be after the start", path: ["to"] });
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });
 const reorderSchema = z.object({ jobIds: z.array(z.number().int().positive()) });
 const money = z.number().min(0).max(1_000_000);
@@ -77,9 +81,26 @@ export class FarmController {
     private readonly tangleResumeService: TangleResumeService,
     private readonly defectDetectionService: DefectDetectionService,
     private readonly printerCache: PrinterCache,
+    private readonly orderForecastService: OrderForecastService,
   ) {}
 
   private readonly unloader = new FilamentUnloader();
+
+  // ---- working hours ----------------------------------------------------------------------------
+
+  /** The hours of the day (server time) someone can clear a bed and start a print */
+  @GET()
+  @route("/attended-hours")
+  async getAttendedHours(_req: Request, res: Response) {
+    res.send(await this.orderForecastService.attendedHours());
+  }
+
+  @PUT()
+  @route("/attended-hours")
+  async setAttendedHours(req: Request, res: Response) {
+    const hours = await validateInput(req.body, attendedHoursSchema);
+    res.send(await this.orderForecastService.setAttendedHours(hours));
+  }
 
   // ---- live dashboard ---------------------------------------------------------------------------
 

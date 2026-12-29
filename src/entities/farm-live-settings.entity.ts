@@ -28,6 +28,13 @@ export class FarmLiveSettings {
   @Column({ default: 15 })
   feederDelaySeconds: number;
 
+  /** The hours of the day someone can clear a bed and start a print: whole hours, `to` up to 24 (Settings > Working hours) */
+  @Column({ default: 7 })
+  attendedFrom: number;
+
+  @Column({ default: 21 })
+  attendedTo: number;
+
   /** Guest access level per page (GuestPageAccess); null means the defaults (Live view only) */
   @Column({ type: "simple-json", nullable: true })
   guestPageAccess: Record<string, string> | null;

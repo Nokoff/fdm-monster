@@ -1,7 +1,10 @@
+import type { Repository } from "typeorm";
+import { FarmLiveSettings } from "@/entities/farm-live-settings.entity";
+import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { HeartfeltSyncService, PRINTED_STAGES, stageLabel } from "./heartfelt-sync.service";
-import { type ForecastOrder, forecastRisks, isWorking, type OrderRisk, parseAttendedHours } from "./order-forecast";
+import { type AttendedHours, type ForecastOrder, forecastRisks, isWorking, type OrderRisk } from "./order-forecast";
 import { UNKNOWN_PRINT_SECONDS } from "./printer-suggestion";
 
 export interface OrderForecast {
@@ -17,14 +20,33 @@ export class OrderForecastService {
   cacheMs = 30_000;
   private cached: { at: number; forecast: Promise<OrderForecast> } | null = null;
 
+  private readonly settingsRepository: Repository<FarmLiveSettings>;
+
   constructor(
+    typeormService: TypeormService,
     private readonly heartfeltSyncService: HeartfeltSyncService,
     private readonly liveStatusService: LiveStatusService,
     private readonly farmDispatchService: FarmDispatchService,
-  ) {}
+  ) {
+    this.settingsRepository = typeormService.getDataSource().getRepository(FarmLiveSettings);
+  }
 
-  attendedHours() {
-    return parseAttendedHours(process.env.FARM_ATTENDED_HOURS);
+  /** Set under Settings > Working hours */
+  async attendedHours(): Promise<AttendedHours> {
+    const { attendedFrom, attendedTo } = await this.settings();
+    return { from: attendedFrom, to: attendedTo };
+  }
+
+  async setAttendedHours({ from, to }: AttendedHours): Promise<AttendedHours> {
+    await this.settingsRepository.save({ ...(await this.settings()), attendedFrom: from, attendedTo: to });
+    // The next forecast already goes by the new hours
+    this.cached = null;
+    return { from, to };
+  }
+
+  private async settings(): Promise<FarmLiveSettings> {
+    const existing = await this.settingsRepository.findOneBy({ id: 1 });
+    return existing ?? this.settingsRepository.save(this.settingsRepository.create({ id: 1 }));
   }
 
   async forecast(): Promise<OrderForecast> {
@@ -39,10 +61,11 @@ export class OrderForecastService {
   }
 
   private async workOut(now: number): Promise<OrderForecast> {
-    const [live, farm, orders] = await Promise.all([
+    const [live, farm, orders, hours] = await Promise.all([
       this.liveStatusService.listLive(),
       this.farmDispatchService.listStatus(),
       this.heartfeltSyncService.listOrders(false),
+      this.attendedHours(),
     ]);
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
     const printers = live.map((p) => ({
@@ -110,7 +133,7 @@ export class OrderForecastService {
     return {
       at: new Date(now).toISOString(),
       workingPrinters: printers.filter(isWorking).length,
-      orders: forecastRisks(toForecast, printers, this.attendedHours(), now),
+      orders: forecastRisks(toForecast, printers, hours, now),
     };
   }
 }

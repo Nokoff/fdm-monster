@@ -9,20 +9,11 @@ import {
 export const TURNAROUND_SECONDS = 15 * 60;
 /** A unit no printer can take has no finish time: it is reported once its print would have to start within this long */
 export const NO_PRINTER_NOTICE_SECONDS = 48 * 3600;
-export const DEFAULT_ATTENDED_HOURS: AttendedHours = { from: 7, to: 21 };
 
 /** The hours of the day (server time) in which someone can clear a bed and start a print */
 export interface AttendedHours {
   from: number;
   to: number;
-}
-
-/** "7-21" (FARM_ATTENDED_HOURS). Anything else, or nothing, gives the default. */
-export function parseAttendedHours(value: string | null | undefined): AttendedHours {
-  const m = /^\s*(\d{1,2})\s*-\s*(\d{1,2})\s*$/.exec(value ?? "");
-  const from = Number(m?.[1]);
-  const to = Number(m?.[2]);
-  return m && from < to && to <= 24 ? { from, to } : DEFAULT_ATTENDED_HOURS;
 }
 
 export function isAttended(at: number, hours: AttendedHours) {

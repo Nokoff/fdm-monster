@@ -54,6 +54,7 @@ import { AddGuestPageAccess1796400000012 } from "@/migrations/1796400000012-AddG
 import { AddFeederAutoResume1796400000013 } from "@/migrations/1796400000013-AddFeederAutoResume";
 import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-AddAutoResumeDelays";
 import { AddHeartfeltOrderRisk1796400000015 } from "@/migrations/1796400000015-AddHeartfeltOrderRisk";
+import { AddAttendedHours1796400000016 } from "@/migrations/1796400000016-AddAttendedHours";
 import { AddTangleAutoResume1796400000010 } from "@/migrations/1796400000010-AddTangleAutoResume";
 import { AddPrinterColourRange1796400000010 } from "@/migrations/1796400000010-AddPrinterColourRange";
 import { AddHeartfeltSentTo1796400000011 } from "@/migrations/1796400000011-AddHeartfeltSentTo";
@@ -127,6 +128,7 @@ export const AppDataSource = new DataSource({
     AddFeederAutoResume1796400000013,
     AddAutoResumeDelays1796400000014,
     AddHeartfeltOrderRisk1796400000015,
+    AddAttendedHours1796400000016,
   ],
   subscribers: [],
 });

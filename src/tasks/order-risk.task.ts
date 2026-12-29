@@ -42,7 +42,7 @@ export class OrderRiskTask implements TaskService {
   async run() {
     if (!this.heartfeltSyncService.isConfigured()) return;
     const now = this.now();
-    if (!isAttended(now, this.orderForecastService.attendedHours())) {
+    if (!isAttended(now, await this.orderForecastService.attendedHours())) {
       this.pending.clear();
       return;
     }

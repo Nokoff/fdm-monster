@@ -3,7 +3,6 @@ import {
   type ForecastUnit,
   forecastRisks,
   nextAttended,
-  parseAttendedHours,
   riskLine,
 } from "@/services/heartfelt/order-forecast";
 import type { SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
@@ -52,12 +51,6 @@ const forecast = (orders: ForecastOrder[], printers: SuggestionPrinter[]) =>
   forecastRisks(orders, printers, hours, now);
 
 describe("attended hours", () => {
-  it("reads the setting, and falls back when it makes no sense", () => {
-    expect(parseAttendedHours("8-17")).toEqual({ from: 8, to: 17 });
-    expect(parseAttendedHours(" 0 - 24 ")).toEqual({ from: 0, to: 24 });
-    for (const bad of [undefined, "", "late", "21-7", "7-25", "7"]) expect(parseAttendedHours(bad)).toEqual(hours);
-  });
-
   it("waits for the morning at night", () => {
     const t = (iso: string) => new Date(iso).getTime();
     expect(nextAttended(t(at(5, 12)), hours)).toBe(t(at(5, 12)));
