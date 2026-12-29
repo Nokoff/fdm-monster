@@ -74,6 +74,8 @@ export const DITokens = {
   offlineWatchTask: "offlineWatchTask",
   orderForecastService: "orderForecastService",
   orderRiskTask: "orderRiskTask",
+  farmAlertService: "farmAlertService",
+  farmAlertTask: "farmAlertTask",
   socketFactory: "socketFactory",
   printerApiFactory: "printerApiFactory",
   printerLogin: "printerLogin",

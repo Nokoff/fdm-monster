@@ -73,6 +73,7 @@ describe(NotificationController.name, () => {
       "print.paused",
       "printer.offline",
       "orders.at_risk",
+      "farm.low_use",
     ]);
   });
 
@@ -145,6 +146,7 @@ describe(NotificationController.name, () => {
       "print.paused",
       "printer.offline",
       "orders.at_risk",
+      "farm.low_use",
     ]);
 
     const updated = await request

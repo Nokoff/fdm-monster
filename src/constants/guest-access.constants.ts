@@ -89,6 +89,7 @@ export const GUEST_ROUTES: GuestRoute[] = [
 
   // Live
   view("GET", "/farm/live", ["live"]),
+  view("GET", "/farm/live/alerts", ["live"]),
   view("GET", "/farm/live/:id/thumbnail", ["live"]),
   view("GET", "/farm/live/power-loss-resume", ["live"]),
   view("GET", "/farm/live/tangle-resume", ["live"]),
@@ -100,6 +101,7 @@ export const GUEST_ROUTES: GuestRoute[] = [
   view("GET", "/integrations/heartfelt/palette", ["live", "webOrders"]),
   view("GET", "/integrations/heartfelt/units/:ref/thumbnail", ["live", "webOrders"]),
   view("GET", "/integrations/heartfelt/units/:ref/suggestions", ["live", "webOrders"]),
+  use("PUT", "/farm/live/alerts", ["live"]),
   use("PUT", "/farm/live/power-loss-resume", ["live"]),
   use("PUT", "/farm/live/tangle-resume", ["live"]),
   use("PUT", "/farm/live/tangle-resume/printers/:id", ["live"]),

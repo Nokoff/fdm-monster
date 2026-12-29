@@ -10,6 +10,7 @@ import { FarmCostingService } from "@/services/farm/farm-costing.service";
 import { calculateCost } from "@/services/farm/cost-calculator";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
+import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
 import { DefectDetectionService } from "@/services/farm/defect-detection.service";
@@ -29,6 +30,12 @@ const settingsSchema = z.object({
 const autoResumeSchema = z
   .object({ enabled: z.boolean().optional(), delaySeconds: z.number().int().min(0).max(600).optional() })
   .refine((v) => v.enabled !== undefined || v.delaySeconds !== undefined, "Send enabled or delaySeconds");
+const alertSettingsSchema = z
+  .object({
+    lowUseBelow: z.number().int().min(0).max(100).optional(),
+    lowUseMinutes: z.number().int().min(1).max(1440).optional(),
+  })
+  .refine((v) => v.lowUseBelow !== undefined || v.lowUseMinutes !== undefined, "Send lowUseBelow or lowUseMinutes");
 const unloadSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).min(1).max(16) });
 const tangleExtrudersSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).max(16) });
 const defectDetectionSchema = z
@@ -77,6 +84,7 @@ export class FarmController {
     private readonly farmDispatchService: FarmDispatchService,
     private readonly farmCostingService: FarmCostingService,
     private readonly liveStatusService: LiveStatusService,
+    private readonly farmAlertService: FarmAlertService,
     private readonly powerLossResumeService: PowerLossResumeService,
     private readonly tangleResumeService: TangleResumeService,
     private readonly defectDetectionService: DefectDetectionService,
@@ -107,7 +115,25 @@ export class FarmController {
   @GET()
   @route("/live")
   async live(_req: Request, res: Response) {
-    res.send(await this.liveStatusService.listLive());
+    res.send(await this.farmAlertService.listLive());
+  }
+
+  /** Everything that needs someone now, with since when, and when low utilisation counts as an alert */
+  @GET()
+  @route("/live/alerts")
+  async liveAlerts(_req: Request, res: Response) {
+    const [alerts, settings] = await Promise.all([
+      this.farmAlertService.listOpen(),
+      this.farmAlertService.getSettings(),
+    ]);
+    res.send({ alerts, settings });
+  }
+
+  @PUT()
+  @route("/live/alerts")
+  async setLiveAlerts(req: Request, res: Response) {
+    const input = await validateInput(req.body, alertSettingsSchema);
+    res.send({ settings: await this.farmAlertService.updateSettings(input) });
   }
 
   @GET()

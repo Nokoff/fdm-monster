@@ -60,6 +60,8 @@ import { HeartfeltSyncTask } from "./tasks/heartfelt-sync.task";
 import { OfflineWatchTask } from "./tasks/offline-watch.task";
 import { OrderForecastService } from "./services/heartfelt/order-forecast.service";
 import { OrderRiskTask } from "./tasks/order-risk.task";
+import { FarmAlertService } from "./services/farm/farm-alert.service";
+import { FarmAlertTask } from "./tasks/farm-alert.task";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -138,6 +140,8 @@ export function configureContainer() {
     [di.offlineWatchTask]: asClass(OfflineWatchTask).singleton(),
     [di.orderForecastService]: asClass(OrderForecastService).singleton(),
     [di.orderRiskTask]: asClass(OrderRiskTask).singleton(),
+    [di.farmAlertService]: asClass(FarmAlertService).singleton(),
+    [di.farmAlertTask]: asClass(FarmAlertTask).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

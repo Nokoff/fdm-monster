@@ -35,6 +35,14 @@ export class FarmLiveSettings {
   @Column({ default: 21 })
   attendedTo: number;
 
+  /** Low utilisation alert: below this percentage of enabled printers printing while work waits (0 = off)... */
+  @Column({ default: 50 })
+  lowUseBelow: number;
+
+  /** ...for this many minutes */
+  @Column({ default: 10 })
+  lowUseMinutes: number;
+
   /** Guest access level per page (GuestPageAccess); null means the defaults (Live view only) */
   @Column({ type: "simple-json", nullable: true })
   guestPageAccess: Record<string, string> | null;

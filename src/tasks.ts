@@ -36,6 +36,8 @@ export class ServerTasks {
     registerTask(DITokens.offlineWatchTask, TaskPresets.PERIODIC, 10 * 1000, false),
     // Farm fork: record and report orders that will miss their ship-by date, checked every minute
     registerTask(DITokens.orderRiskTask, TaskPresets.PERIODIC, 60 * 1000, false),
+    // Farm fork: keep the alerts and their history, and report idle printers while work waits, every 15 seconds
+    registerTask(DITokens.farmAlertTask, TaskPresets.PERIODIC, 15 * 1000, false),
     // Farm fork: when switched on, restart and resume printers after a power cut, every 2 seconds
     registerTask(DITokens.powerLossResumeTask, TaskPresets.PERIODIC, 2000, false),
     // Farm fork: when switched on, resume prints paused by false tangle alerts on chosen toolheads, every 2 seconds

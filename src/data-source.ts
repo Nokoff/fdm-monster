@@ -53,6 +53,8 @@ import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-Add
 import { AddGuestPageAccess1796400000012 } from "@/migrations/1796400000012-AddGuestPageAccess";
 import { AddFeederAutoResume1796400000013 } from "@/migrations/1796400000013-AddFeederAutoResume";
 import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-AddAutoResumeDelays";
+import { FarmAlert } from "@/entities/farm-alert.entity";
+import { AddFarmAlerts1796400000017 } from "@/migrations/1796400000017-AddFarmAlerts";
 import { AddHeartfeltOrderRisk1796400000015 } from "@/migrations/1796400000015-AddHeartfeltOrderRisk";
 import { AddAttendedHours1796400000016 } from "@/migrations/1796400000016-AddAttendedHours";
 import { AddTangleAutoResume1796400000010 } from "@/migrations/1796400000010-AddTangleAutoResume";
@@ -92,6 +94,7 @@ export const AppDataSource = new DataSource({
     HeartfeltStatusEvent,
     HeartfeltOrderRisk,
     FarmLiveSettings,
+    FarmAlert,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -129,6 +132,7 @@ export const AppDataSource = new DataSource({
     AddAutoResumeDelays1796400000014,
     AddHeartfeltOrderRisk1796400000015,
     AddAttendedHours1796400000016,
+    AddFarmAlerts1796400000017,
   ],
   subscribers: [],
 });
