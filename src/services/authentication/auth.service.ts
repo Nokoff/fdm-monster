@@ -103,7 +103,8 @@ export class AuthService implements IAuthService {
   async getValidRefreshToken(refreshToken: string) {
     const userRefreshToken = await this.refreshTokenService.getRefreshToken(refreshToken);
     if (Date.now() > userRefreshToken.expiresAt) {
-      await this.refreshTokenService.deleteRefreshTokenByUserId(userRefreshToken.userId);
+      // Only this login: the user's other devices (a wall screen, a phone) have their own
+      await this.refreshTokenService.deleteRefreshToken(refreshToken);
       throw new AuthenticationError(
         "Refresh token expired, login required",
         AUTH_ERROR_REASON.InvalidOrExpiredRefreshToken,

@@ -3,6 +3,7 @@ import { setupTestApp } from "../test-server";
 import { expectBadRequestError, expectOkResponse, expectUnauthenticatedResponse } from "../extensions";
 import { ensureTestUserCreated, getUserData } from "./test-data/create-user";
 import { DITokens } from "@/container.tokens";
+import type { RefreshTokenService } from "@/services/orm/refresh-token.service";
 import { type AwilixContainer } from "awilix";
 import { Test } from "supertest";
 import { SettingsStore } from "@/state/settings.store";
@@ -248,6 +249,21 @@ describe(AuthController.name, () => {
     const { refreshToken } = await loginTestUser(request);
     const response = await request.post(`${baseRoute}/refresh`).send({ refreshToken });
     expectUnauthenticatedResponse(response);
+  });
+
+  it("leaves a user's other logins alone when one of them expires", async () => {
+    await settingsStore.setLoginRequired(true);
+    const tokens = { jwtExpiresIn: 1, refreshTokenAttempts: -1 };
+    await settingsStore.setRefreshTokenSettings({ ...tokens, refreshTokenExpiry: 1000 });
+    const { refreshToken } = await loginTestUser(request, "two-devices");
+    const refreshTokenService = container.resolve<RefreshTokenService>(DITokens.refreshTokenService);
+    const { userId } = await refreshTokenService.getRefreshToken(refreshToken);
+    await settingsStore.setRefreshTokenSettings({ ...tokens, refreshTokenExpiry: 0 });
+    const expired = await refreshTokenService.createRefreshTokenForUserId(userId);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expectUnauthenticatedResponse(await request.post(`${baseRoute}/refresh`).send({ refreshToken: expired }));
+    expectOkResponse(await request.post(`${baseRoute}/refresh`).send({ refreshToken }));
   });
 
   it("should not tolerate non-existing refresh token", async () => {

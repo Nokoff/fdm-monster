@@ -221,8 +221,9 @@ export class HeartfeltController {
       this.heartfeltSyncService.palette(),
     ]);
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
-    // Units already on a printer (including one that just finished and is not marked printed yet)
-    const onPrinter = new Set(live.flatMap((p) => p.order?.units.map((u) => u.ref) ?? []));
+    // Units already on a printer (including one that just finished and is not marked printed yet, and one on a printer
+    // that dropped offline: it may well be printing on)
+    const onPrinter = new Set(live.flatMap((p) => (p.order ?? p.lastPrint?.order)?.units.map((u) => u.ref) ?? []));
     // Units the operator sent to a printer from the slicer go to that printer, and that printer needs no suggestion
     const sentTo = new Set<number>();
     for (const o of orders) {
@@ -259,6 +260,7 @@ export class HeartfeltController {
             shortName: u.shortName,
             engraving: u.engraving,
             shipBy: o.shipBy,
+            express: o.priority === "express",
             operationsUrl: u.operationsUrl,
             needsSlicing: u.printFile?.kind === "project",
             unsliced: u.printFile?.kind === "project",

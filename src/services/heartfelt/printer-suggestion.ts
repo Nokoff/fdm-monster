@@ -103,6 +103,8 @@ export interface NextPrintCandidate extends SuggestionUnit {
   operationsUrl: string | null;
   /** The print file is an unsliced project that must be sliced before it can print */
   needsSlicing: boolean;
+  /** The website marks the order as express */
+  express?: boolean;
   /** Another unit of this order is already printed, queued or on a printer */
   orderStarted?: boolean;
 }
@@ -115,6 +117,7 @@ export interface NextPrintSuggestion {
   shortName: string | null;
   engraving: string | null;
   shipBy: string | null;
+  express: boolean;
   operationsUrl: string | null;
   needsSlicing: boolean;
   matchedColours: number;
@@ -132,8 +135,8 @@ const BUSY = ["printing", "paused"];
 const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
 
 /**
- * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Units of orders already
- * started go first, including orders started by an earlier pick here, so an order's units print together. Within that,
+ * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Express orders go first, as
+ * in the Live page's queue. Then units of orders already started, including orders started by an earlier pick here, so an order's units print together. Within that,
  * every printer and unit pairing is scored as in suggestPrinters (spool swaps and the wait until the printer is free)
  * and the best is taken first. Equal scores go to the earliest ship-by date, then to a printer already on that order.
  * A printer is left out when no unit it can print is left. Keyed by printer id.
@@ -155,6 +158,7 @@ export function assignNextPrints(
   for (const { fit } of pairs) choices.set(fit.printerId, (choices.get(fit.printerId) ?? 0) + 1);
   const started = new Set(candidates.filter((c) => c.orderStarted).map((c) => c.orderNumber));
   const rank = (a: (typeof pairs)[number], b: (typeof pairs)[number]) =>
+    Number(!!b.unit.express) - Number(!!a.unit.express) ||
     Number(started.has(b.unit.orderNumber)) - Number(started.has(a.unit.orderNumber)) ||
     a.fit.score - b.fit.score ||
     (a.unit.shipBy ?? "9999").localeCompare(b.unit.shipBy ?? "9999") ||
@@ -181,6 +185,7 @@ export function assignNextPrints(
       shortName: unit.shortName ?? null,
       engraving: unit.engraving ?? null,
       shipBy: unit.shipBy,
+      express: !!unit.express,
       operationsUrl: unit.operationsUrl,
       needsSlicing: unit.needsSlicing,
       matchedColours: fit.matchedColours,

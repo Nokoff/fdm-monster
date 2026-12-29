@@ -312,6 +312,10 @@ describe("printer suggestions", () => {
     expect(refs([idle], [urgent, second])).toEqual({ "1": "ORD-0001-1" });
     expect(refs([idle], [urgent, { ...second, orderStarted: true }])).toEqual({ "1": "ORD-0002-2" });
 
+    // An express order goes before both, whatever its colours
+    const express = { ...candidate("ORD-0009-1", null, ["#1E88E5"]), express: true };
+    expect(refs([idle], [urgent, { ...second, orderStarted: true }, express])).toEqual({ "1": "ORD-0009-1" });
+
     // Once one unit of an order is picked, its other unit goes to the next printer ahead of a more urgent order
     const first = candidate("ORD-0002-1", "2026-12-20", ["#FEE5A5"]);
     const other = candidate("ORD-0003-1", "2026-12-21", ["#FEE5A5"]);
@@ -606,6 +610,11 @@ describe("Heartfelt website orders", () => {
       const next = (await request.get(`${api}/next-prints`).expect(200)).body;
       // Only the printing printer can take it; the others are offline or disabled
       expect(next).toEqual({ "1": [expect.objectContaining({ ref: "ORD-0040-1" })] });
+
+      // The offline printer was printing it when it dropped off: not offered to another
+      const lastSeen = (await liveStatus.listLive()) as any[];
+      lastSeen[1].lastPrint = { order: { units: [{ ref: "ORD-0040-1" }] } };
+      expect((await request.get(`${api}/next-prints`).expect(200)).body).toEqual({});
     } finally {
       live.mockRestore();
       farm.mockRestore();
