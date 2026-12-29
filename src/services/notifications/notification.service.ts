@@ -214,7 +214,8 @@ export class NotificationService {
 
     const printerName = await this.printerCache.getNameAsync(printerId).catch(() => `Printer ${printerId}`);
     const message = this.buildMessage(event, printerId, printerName, details);
-    const wantsSnapshot = channels.some((c) => c.attachSnapshot);
+    // An offline printer's camera is offline too: waiting for a picture would only delay the message
+    const wantsSnapshot = event !== NotificationEvent.PrinterOffline && channels.some((c) => c.attachSnapshot);
     if (wantsSnapshot) {
       message.image = await this.snapshotForPrinter(printerId);
     }
@@ -259,6 +260,14 @@ export class NotificationService {
           title: `⏸️ ${printerName} is waiting for you`,
           body: `${file}\nPaused${details.reason ? `: ${details.reason}` : ""}`,
           tags: ["pause_button", "warning"],
+          urgent: true,
+        };
+      case NotificationEvent.PrinterOffline:
+        return {
+          ...common,
+          title: `📡 ${printerName} went offline during a print`,
+          body: `${file}${details.reason ? `\n${details.reason}` : ""}`,
+          tags: ["satellite", "warning"],
           urgent: true,
         };
     }

@@ -57,6 +57,7 @@ import { HeartfeltClient } from "./services/heartfelt/heartfelt.client";
 import { HeartfeltSyncService } from "./services/heartfelt/heartfelt-sync.service";
 import { HeartfeltStatusService } from "./services/heartfelt/heartfelt-status.service";
 import { HeartfeltSyncTask } from "./tasks/heartfelt-sync.task";
+import { OfflineWatchTask } from "./tasks/offline-watch.task";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -132,6 +133,7 @@ export function configureContainer() {
     [di.heartfeltStatusService]: asClass(HeartfeltStatusService).singleton(),
     [di.heartfeltSyncService]: asClass(HeartfeltSyncService).singleton(),
     [di.heartfeltSyncTask]: asClass(HeartfeltSyncTask).singleton(),
+    [di.offlineWatchTask]: asClass(OfflineWatchTask).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

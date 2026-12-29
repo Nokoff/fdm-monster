@@ -6,6 +6,7 @@ export const NotificationEvent = {
   PrintFailed: "print.failed",
   PrintCancelled: "print.cancelled",
   PrintPaused: "print.paused",
+  PrinterOffline: "printer.offline",
 } as const;
 
 export type NotificationEventKey = (typeof NotificationEvent)[keyof typeof NotificationEvent];
@@ -19,6 +20,7 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.PrintFailed,
   NotificationEvent.PrintCancelled,
   NotificationEvent.PrintPaused,
+  NotificationEvent.PrinterOffline,
 ];
 
 export const NotificationChannelType = {

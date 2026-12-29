@@ -65,7 +65,14 @@ beforeEach(() => {
 describe(NotificationController.name, () => {
   it("lists the supported events", async () => {
     const res = await request.get(`${base}/events`);
-    expect(res.body).toEqual(["print.started", "print.completed", "print.failed", "print.cancelled", "print.paused"]);
+    expect(res.body).toEqual([
+      "print.started",
+      "print.completed",
+      "print.failed",
+      "print.cancelled",
+      "print.paused",
+      "printer.offline",
+    ]);
   });
 
   it("tells about a pause only when it lasts", async () => {
@@ -89,6 +96,27 @@ describe(NotificationController.name, () => {
     await request.delete(`${base}/channels/${created.body.id}`);
   });
 
+  it("tells about a printer that went offline mid-print, without waiting for its camera", async () => {
+    const created = await request.post(`${base}/channels`).send({
+      name: "offline",
+      type: "webhook",
+      events: ["printer.offline"],
+      attachSnapshot: true,
+      config: { url: capture.url },
+    });
+    const snapshot = vi.spyOn(hub, "snapshot");
+    const results = await notificationService.dispatch("printer.offline", 1, {
+      fileName: "a.gcode",
+      reason: "Lost contact 2 min ago at 40%.",
+    });
+    expect(results).toEqual([{ channelId: created.body.id, ok: true }]);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(JSON.parse(capture.requests[0].body.toString())).toMatchObject({ event: "printer.offline" });
+    expect(capture.requests[0].body.toString()).toContain("Lost contact 2 min ago at 40%");
+    snapshot.mockRestore();
+    await request.delete(`${base}/channels/${created.body.id}`);
+  });
+
   it("validates channel input per type", async () => {
     const res = await request.post(`${base}/channels`).send({ name: "tg", type: "telegram", config: { chatId: "1" } });
     expect(res.statusCode).toBe(400);
@@ -109,7 +137,13 @@ describe(NotificationController.name, () => {
     });
     expect(created.statusCode).toBe(200);
     expect(created.body.config.botToken).toBe("••••OKEN");
-    expect(created.body.events).toEqual(["print.completed", "print.failed", "print.cancelled", "print.paused"]);
+    expect(created.body.events).toEqual([
+      "print.completed",
+      "print.failed",
+      "print.cancelled",
+      "print.paused",
+      "printer.offline",
+    ]);
 
     const updated = await request
       .put(`${base}/channels/${created.body.id}`)
