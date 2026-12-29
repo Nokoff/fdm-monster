@@ -15,7 +15,7 @@ export class FarmDispatchTask implements TaskService {
   }
 
   async run() {
-    const dispatched = await this.farmDispatchService.dispatchReadyPrinters();
+    const dispatched = await this.farmDispatchService.dispatchReadyPrinters({ automatic: true });
     if (dispatched.length) {
       this.logger.log(
         `Dispatched ${dispatched.length} job(s): ${dispatched.map((d) => `#${d.jobId}→printer ${d.printerId}`).join(", ")}`,

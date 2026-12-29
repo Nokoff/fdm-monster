@@ -43,6 +43,9 @@ export interface DispatchResult {
   source: "printer-queue" | "farm-pool";
 }
 
+/** "Bed cleared" pressed on the wrong printer can be taken back this long before anything is sent to it */
+const BED_CLEAR_UNDO_MS = 15_000;
+
 /**
  * Farm fork auto-dispatch. A printer receives its next job only when:
  *   auto-dispatch is on, the operator confirmed the bed is clear, it is enabled and connected,
@@ -256,14 +259,20 @@ export class FarmDispatchService {
 
   // ---- dispatch ---------------------------------------------------------------------------------
 
-  /** One dispatch pass over all printers. Safe to call concurrently: overlapping passes are skipped. */
-  async dispatchReadyPrinters(): Promise<DispatchResult[]> {
+  /**
+   * One dispatch pass over all printers. Safe to call concurrently: overlapping passes are skipped.
+   * An automatic pass leaves out beds marked clear a moment ago, so that a mistake can still be undone.
+   */
+  async dispatchReadyPrinters({ automatic = false } = {}): Promise<DispatchResult[]> {
     if (this.dispatching) return [];
     this.dispatching = true;
     const results: DispatchResult[] = [];
     try {
       const candidates = await this.stateRepository.find({ where: { autoDispatch: true, bedClear: true } });
       for (const state of candidates) {
+        const clearFor = Date.now() - (state.bedStateChangedAt?.getTime() ?? 0);
+        // A negative age means the clock was set back: do not wait for it to catch up
+        if (automatic && clearFor >= 0 && clearFor < BED_CLEAR_UNDO_MS) continue;
         try {
           const result = await this.dispatchToPrinter(state);
           if (result) results.push(result);

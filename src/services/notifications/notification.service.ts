@@ -45,8 +45,10 @@ export interface DeliveryResult {
 
 function formatDuration(seconds?: number): string | null {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return null;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.round((seconds % 3600) / 60);
+  // Rounded before splitting, so 1:59:40 reads "2h 0m" and not "1h 60m"
+  const minutes = Math.round(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
   return h ? `${h}h ${m}m` : `${m}m`;
 }
 

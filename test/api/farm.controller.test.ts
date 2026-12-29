@@ -10,6 +10,7 @@ import {
   poolJobFits,
   printerModelMatches,
 } from "@/services/farm/printer-model.util";
+import type { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import type { PrintQueueService } from "@/services/print-queue.service";
 import type { PrinterCache } from "@/state/printer.cache";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
@@ -24,6 +25,7 @@ let jobs: Repository<PrintJob>;
 let printQueueService: PrintQueueService;
 let printerCache: PrinterCache;
 let eventEmitter: EventEmitter2;
+let dispatchService: FarmDispatchService;
 let submitSpy: ReturnType<typeof vi.spyOn>;
 
 beforeAll(async () => {
@@ -31,6 +33,7 @@ beforeAll(async () => {
   request = app.request;
   jobs = (app.container.resolve(DITokens.typeormService) as TypeormService).getDataSource().getRepository(PrintJob);
   printQueueService = app.container.resolve(DITokens.printQueueService);
+  dispatchService = app.container.resolve(DITokens.farmDispatchService);
   printerCache = app.container.resolve(DITokens.printerCache);
   eventEmitter = app.container.resolve(DITokens.eventEmitter2);
   await app.container.resolve(DITokens.settingsStore).setExperimentalBambuSupport(true);
@@ -226,6 +229,17 @@ describe(FarmController.name, () => {
     await request.put(`${base}/printers/${id}`).send({ autoDispatch: false }).expect(200);
     expect((await request.post(`${base}/dispatch`)).body).toEqual([]);
     expect(submitSpy).not.toHaveBeenCalled();
+  });
+
+  it("leaves time to undo a cleared bed before dispatching by itself", async () => {
+    const id = await createPrinter("Undo printer");
+    await readyPrinter(id, "P1S");
+    await addJob({ metadata: { printerModel: "Bambu Lab P1S" } as any });
+    const cleared = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(cleared + 10_000);
+    expect(await dispatchService.dispatchReadyPrinters({ automatic: true })).toEqual([]);
+    clock.mockReturnValue(cleared + 16_000);
+    expect(await dispatchService.dispatchReadyPrinters({ automatic: true })).toMatchObject([{ printerId: id }]);
   });
 
   it("does not dispatch to a disconnected printer", async () => {
