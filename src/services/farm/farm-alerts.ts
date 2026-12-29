@@ -2,7 +2,7 @@
  * Farm fork: what needs someone, worked out from the live state. The Live page shows these, FarmAlertService keeps
  * their history and reports them. Pure functions, so they can be tested without printers.
  */
-import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
+import type { HeartfeltOrderDto, HeartfeltUnitDto } from "@/services/heartfelt/heartfelt-sync.service";
 import { BambuType } from "@/services/printer-api.interface";
 import type { LivePrinterDto } from "./live-status.service";
 
@@ -30,7 +30,7 @@ const SEVERITY_RANK: Record<AlertSeverity, number> = { critical: 0, warning: 1, 
 const shortUnit = (ref: string) => ref.replace(/^ORD-\d+-/, "#");
 
 /** "14:05", with the weekday when it is not today */
-function clock(at: number, now: number) {
+export function clock(at: number, now: number) {
   const d = new Date(at);
   const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   if (d.toDateString() === new Date(now).toDateString()) return time;
@@ -233,7 +233,7 @@ export function lowUseAlert(percent: number, threshold: number): FarmAlertItem {
  * Units that could print now: at Ready to Print (or a failed print to redo) with their file on the farm, and not
  * printing, queued or sent to a printer. The same rule as the Live page's Up next list.
  */
-export function waitingUnits(orders: HeartfeltOrderDto[], printers: LivePrinterDto[]): number {
+export function readyUnits(orders: HeartfeltOrderDto[], printers: LivePrinterDto[]): HeartfeltUnitDto[] {
   const onPrinter = new Set(printers.flatMap((p) => (p.order ?? p.lastPrint?.order)?.units.map((u) => u.ref) ?? []));
   const printerIds = new Set(printers.map((p) => p.printerId));
   return orders
@@ -250,8 +250,11 @@ export function waitingUnits(orders: HeartfeltOrderDto[], printers: LivePrinterD
         !(u.sentToPrinterId !== null && printerIds.has(u.sentToPrinterId)) &&
         u.fileState === "ready" &&
         !!u.fileStorageId,
-    ).length;
+    );
 }
+
+export const waitingUnits = (orders: HeartfeltOrderDto[], printers: LivePrinterDto[]) =>
+  readyUnits(orders, printers).length;
 
 /** Why a printer is not printing, for the message on the phone; null while it prints */
 export function notPrintingBecause(p: LivePrinterDto): string | null {

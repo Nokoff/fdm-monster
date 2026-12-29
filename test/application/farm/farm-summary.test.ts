@@ -1,0 +1,154 @@
+import { alertsFor } from "@/services/farm/farm-alerts";
+import { type SummaryFacts, summaryDue, summaryMessage, unitsWithoutFile } from "@/services/farm/farm-summary";
+import type { LivePrinterDto } from "@/services/farm/live-status.service";
+import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
+import type { OrderRisk } from "@/services/heartfelt/order-forecast";
+
+// Made-up printers and orders only
+const at = (h: number, m = 0) => new Date(2026, 0, 5, h, m).getTime();
+const printer = (printerId: number, over: object = {}) =>
+  ({
+    printerId,
+    name: `P${printerId}`,
+    enabled: true,
+    online: true,
+    state: "printing",
+    stateText: null,
+    stateMessage: null,
+    error: null,
+    order: null,
+    lastPrint: null,
+    remainingSeconds: null,
+    fileName: "a.gcode",
+    ...over,
+  }) as unknown as LivePrinterDto;
+
+const message = (printers: LivePrinterDto[], over: Partial<SummaryFacts> = {}) =>
+  summaryMessage({
+    kind: "morning",
+    now: at(7),
+    since: new Date(2026, 0, 4, 20).getTime(),
+    printers,
+    alerts: printers.flatMap((p) => alertsFor(p, at(7))),
+    ended: [],
+    risks: [],
+    waiting: 0,
+    noFile: 0,
+    unsliced: 0,
+    ordersStaleSince: null,
+    ...over,
+  });
+const risk = (orderNumber: string) =>
+  ({ orderNumber, express: false, shipBy: "2026-01-06", expectedAt: null, reason: "too few printers" }) as OrderRisk;
+
+describe("summaryDue", () => {
+  const due = (now: number, from = 7, to = 21) => {
+    const d = summaryDue(now, { from, to });
+    return d && [d.kind, new Date(d.dueAt).getHours()];
+  };
+
+  it("comes when the working hours start and an hour before they end", () => {
+    expect(due(at(6, 59))).toBeNull();
+    expect(due(at(7))).toEqual(["morning", 7]);
+    expect(due(at(12))).toBeNull();
+    expect(due(at(19, 59))).toBeNull();
+    expect(due(at(20))).toEqual(["evening", 20]);
+    expect(due(at(21))).toBeNull();
+  });
+
+  it("is still sent after a restart, while it is of use", () => {
+    expect(due(at(8, 59))).toEqual(["morning", 7]);
+    expect(due(at(9))).toBeNull();
+    expect(due(at(20, 59))).toEqual(["evening", 20]);
+  });
+
+  it("handles hours until midnight and very short days", () => {
+    expect(due(at(23, 30), 7, 24)).toEqual(["evening", 23]);
+    expect(due(at(8, 30), 8, 9)).toEqual(["morning", 8]);
+    expect(due(at(9), 8, 9)).toBeNull();
+    expect(due(at(9, 30), 8, 10)).toEqual(["evening", 9]);
+  });
+});
+
+describe("summaryMessage", () => {
+  it("puts what to do first, most urgent on top, and names each printer once per job", () => {
+    const m = message(
+      [
+        printer(1, { state: "complete" }),
+        printer(2, { state: "error", stateText: "Heater" }),
+        printer(3, { state: "cancelled" }),
+        printer(4, { state: "idle" }),
+        printer(5, { remainingSeconds: 7200 }),
+        printer(6, { remainingSeconds: 3600 }),
+      ],
+      {
+        ended: [
+          { printerName: "P1", status: "COMPLETED" },
+          { printerName: "P5", status: "COMPLETED" },
+          { printerName: "P2", status: "FAILED" },
+          { printerName: "P2", status: "FAILED" },
+        ],
+        risks: [risk("0001")],
+        waiting: 3,
+        unsliced: 1,
+        noFile: 2,
+      },
+    )!;
+    expect(m.title).toBe("☀️ Morning: 2 of 6 printing, 3 things to do");
+    expect(m.body.split("\n")).toEqual([
+      "Needs you:",
+      "• Printer error (Heater): P2",
+      "• Clear the bed: P1, P3",
+      "• Start a print: P4",
+      "",
+      "Will miss ship-by date:",
+      expect.stringContaining("#0001"),
+      "",
+      "Since Sun 20:00: 2 finished, 2 failed (P2 2×)",
+      "Next done: P6 08:00, P5 09:00",
+      "Prints: 3 ready to start (1 to slice first), 2 without a print file on the farm",
+    ]);
+  });
+
+  it("does not ask for a print when none is waiting, and says nothing when nothing goes on", () => {
+    expect(message([printer(1, { state: "idle" })])).toBeNull();
+    expect(message([printer(1)], { kind: "evening" })).toEqual({
+      title: "🌙 Evening: 1 of 1 printing, nothing to do",
+      body: "",
+    });
+  });
+
+  it("never names the figurine an offline printer was printing", () => {
+    const order = { orderNumber: "0001", units: [{ ref: "ORD-0001-1", engraving: "Made Up Name" }] };
+    const lastPrint = { fileName: "a.gcode", progress: 40, remainingSeconds: 60, order, seenAt: new Date(at(6)) };
+    const m = message([printer(1, { online: false, state: "offline", lastPrint }), printer(2)], {
+      risks: [risk("0002")],
+    })!;
+    expect(m.body).toContain("• Offline during a print: P1");
+    expect(m.body).not.toContain("Made Up Name");
+    expect(m.body).toContain("Will miss ship-by date (with 1 printer offline):");
+  });
+
+  it("leaves the forecast out when the whole farm is off, and caps long lists", () => {
+    const off = message([printer(1, { online: false, state: "offline" })], { risks: [risk("0001")] })!;
+    expect(off.body).toBe("Needs you:\n• Offline: P1");
+    const many = message([printer(1)], { risks: Array.from({ length: 9 }, (_, i) => risk(`000${i}`)) })!;
+    expect(many.body).toContain("• And 4 more, on the Live page");
+  });
+
+  it("warns that the orders may be out of date", () => {
+    expect(message([printer(1)], { ordersStaleSince: at(4) })!.body).toContain(
+      "No orders from the website since 04:00",
+    );
+  });
+});
+
+it("counts paid units at Ready to Print without a file on the farm", () => {
+  const unit = (over: object) => ({ stage: "ready_for_print", fileState: "none", printStatus: null, ...over });
+  const units = [unit({}), unit({ fileState: "ready" }), unit({ removed: true }), unit({ stage: "modelling" })];
+  const orders = [
+    { status: "paid", units },
+    { status: "cancelled", units },
+  ] as unknown as HeartfeltOrderDto[];
+  expect(unitsWithoutFile(orders)).toBe(1);
+});

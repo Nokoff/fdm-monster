@@ -62,6 +62,7 @@ import { OrderForecastService } from "./services/heartfelt/order-forecast.servic
 import { OrderRiskTask } from "./tasks/order-risk.task";
 import { FarmAlertService } from "./services/farm/farm-alert.service";
 import { FarmAlertTask } from "./tasks/farm-alert.task";
+import { FarmSummaryTask } from "./tasks/farm-summary.task";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -142,6 +143,7 @@ export function configureContainer() {
     [di.orderRiskTask]: asClass(OrderRiskTask).singleton(),
     [di.farmAlertService]: asClass(FarmAlertService).singleton(),
     [di.farmAlertTask]: asClass(FarmAlertTask).singleton(),
+    [di.farmSummaryTask]: asClass(FarmSummaryTask).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

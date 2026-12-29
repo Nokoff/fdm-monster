@@ -1,0 +1,163 @@
+/**
+ * Farm fork: the morning and evening summary: when it is due and what it says. Pure functions, so they can be tested
+ * without printers. No customer names or engravings: a notification can pass through a public service such as ntfy.sh.
+ */
+import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
+import { type AttendedHours, isWorking, type OrderRisk, riskLine } from "@/services/heartfelt/order-forecast";
+import { clock, type FarmAlertItem, notPrintingBecause } from "./farm-alerts";
+import type { LivePrinterDto } from "./live-status.service";
+
+export type SummaryKind = "morning" | "evening";
+
+const HOUR = 3600_000;
+/** After a restart a late morning summary is still useful, but not all day */
+const MORNING_WINDOW_MS = 2 * HOUR;
+
+/**
+ * The summary that should be out by now: the morning one when the working hours start, the evening one an hour before
+ * they end, while there is still time to start prints for the night. Working hours of one hour get only the morning.
+ */
+export function summaryDue(now: number, hours: AttendedHours): { kind: SummaryKind; dueAt: number } | null {
+  const at = (hour: number) => new Date(now).setHours(hour, 0, 0, 0);
+  const morning = at(hours.from);
+  const evening = at(hours.to - 1);
+  if (evening > morning && now >= evening && now < evening + HOUR) return { kind: "evening", dueAt: evening };
+  if (now >= morning && now < Math.min(morning + MORNING_WINDOW_MS, at(hours.to)))
+    return { kind: "morning", dueAt: morning };
+  return null;
+}
+
+export interface EndedPrint {
+  printerName: string | null;
+  status: string;
+}
+
+export interface SummaryFacts {
+  kind: SummaryKind;
+  now: number;
+  /** Prints that ended since then are counted */
+  since: number;
+  printers: LivePrinterDto[];
+  alerts: FarmAlertItem[];
+  ended: EndedPrint[];
+  /** Orders that will miss their ship-by date */
+  risks: OrderRisk[];
+  /** Prints that could start now */
+  waiting: number;
+  /** Units at Ready to Print that cannot start, for lack of a usable file */
+  noFile: number;
+  unsliced: number;
+  /** Since when the website's orders have not come through; null when they do */
+  ordersStaleSince: number | null;
+}
+
+const MAX_NEEDS = 8;
+const MAX_RISKS = 5;
+const MAX_NEXT = 3;
+
+const capped = (lines: string[], max: number) =>
+  lines.length > max ? [...lines.slice(0, max), `And ${lines.length - max} more, on the Live page`] : lines;
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** One line per thing to do, most serious first; printers that need the same are on one line */
+function needsSomeone({ alerts, printers, waiting }: SummaryFacts): string[] {
+  const rank = { critical: 0, warning: 1, info: 2 };
+  const groups = new Map<string, string[]>();
+  const add = (what: string, name: string) => {
+    const names = groups.get(what) ?? [];
+    if (!names.includes(name)) groups.set(what, [...names, name]);
+  };
+  for (const a of [...alerts].sort((x, y) => rank[x.severity] - rank[y.severity])) {
+    // Low utilisation: the printers that stand still are listed by why
+    if (a.printerId === null) continue;
+    if (a.id.includes(":complete:")) add("Clear the bed", a.printerName);
+    else if (a.kind === "workflow") {
+      add(a.title, a.orderNumber ? `order #${a.orderNumber}${a.unit ? ` unit ${a.unit}` : ""}` : a.printerName);
+    }
+    // An offline printer's detail names the figurine it was printing
+    else if (a.kind !== "info")
+      add(a.detail && printerOnline(printers, a) ? `${a.title} (${a.detail})` : a.title, a.printerName);
+  }
+  for (const p of printers) {
+    const why = notPrintingBecause(p);
+    // A cancelled print leaves a bed to clear without an alert
+    if (why === "clear the bed") add("Clear the bed", p.name);
+    else if (why === "idle" && waiting) add("Start a print", p.name);
+  }
+  return [...groups].map(([what, names]) => `${what}: ${names.join(", ")}`);
+}
+
+const printerOnline = (printers: LivePrinterDto[], a: FarmAlertItem) =>
+  printers.some((p) => p.printerId === a.printerId && p.online && p.state !== "offline");
+
+function endedLine({ ended, since, now }: SummaryFacts): string | null {
+  const names = (status: string) => {
+    const per = new Map<string, number>();
+    for (const e of ended) {
+      const name = e.printerName ?? "unknown printer";
+      if (e.status === status) per.set(name, (per.get(name) ?? 0) + 1);
+    }
+    return [...per].map(([name, n]) => (n > 1 ? `${name} ${n}×` : name)).join(", ");
+  };
+  const total = (status: string) => ended.filter((e) => e.status === status).length;
+  const parts = [
+    total("COMPLETED") && `${total("COMPLETED")} finished`,
+    total("FAILED") && `${total("FAILED")} failed (${names("FAILED")})`,
+    total("CANCELLED") && `${total("CANCELLED")} cancelled (${names("CANCELLED")})`,
+  ].filter(Boolean);
+  return parts.length ? `Since ${clock(since, now)}: ${parts.join(", ")}` : null;
+}
+
+/** The message, or null when there is nothing worth one: nothing printed, printing, waiting or needing someone */
+export function summaryMessage(f: SummaryFacts): { title: string; body: string } | null {
+  const enabled = f.printers.filter((p) => p.enabled);
+  const printing = enabled.filter((p) => p.online && p.state === "printing");
+  const needs = needsSomeone(f);
+  // With no working printer the forecast says nothing about the orders
+  const risks = enabled.some(isWorking) ? f.risks : [];
+  const ended = endedLine(f);
+  const quiet = !printing.length && !needs.length && !risks.length && !ended;
+  if (quiet && !f.waiting && !f.noFile && !f.unsliced && f.ordersStaleSince === null) return null;
+
+  const sections: string[][] = [];
+  if (needs.length) sections.push(["Needs you:", ...capped(needs, MAX_NEEDS).map((l) => `• ${l}`)]);
+  if (risks.length) {
+    // Printers still switched off in the morning make orders look later than they are
+    const away = enabled.filter((p) => !p.online).length;
+    const heading = `Will miss ship-by date${away ? ` (with ${count(away, "printer")} offline)` : ""}:`;
+    sections.push([heading, ...capped(risks.map(riskLine), MAX_RISKS).map((l) => `• ${l}`)]);
+  }
+
+  const facts: string[] = [];
+  if (ended) facts.push(ended);
+  const next = printing
+    .filter((p) => p.remainingSeconds !== null)
+    .sort((a, b) => a.remainingSeconds! - b.remainingSeconds!)
+    .slice(0, MAX_NEXT)
+    .map((p) => `${p.name} ${clock(f.now + p.remainingSeconds! * 1000, f.now)}`);
+  if (next.length) facts.push(`Next done: ${next.join(", ")}`);
+  const work = [
+    f.waiting && `${f.waiting} ready to start${f.unsliced ? ` (${f.unsliced} to slice first)` : ""}`,
+    f.noFile && `${f.noFile} without a print file on the farm`,
+  ].filter(Boolean);
+  if (work.length) facts.push(`Prints: ${work.join(", ")}`);
+  if (f.ordersStaleSince !== null)
+    facts.push(`No orders from the website since ${clock(f.ordersStaleSince, f.now)}: this may be out of date`);
+  if (facts.length) sections.push(facts);
+
+  const head = f.kind === "morning" ? "☀️ Morning" : "🌙 Evening";
+  const todo = needs.length ? `${count(needs.length, "thing")} to do` : "nothing to do";
+  return {
+    title: `${head}: ${printing.length} of ${enabled.length} printing, ${todo}`,
+    body: sections.map((s) => s.join("\n")).join("\n\n"),
+  };
+}
+
+/** Units at Ready to Print whose file has not made it to the farm */
+export function unitsWithoutFile(orders: HeartfeltOrderDto[]): number {
+  return orders
+    .filter((o) => o.status === "paid")
+    .flatMap((o) => o.units)
+    .filter((u) => !u.removed && u.stage === "ready_for_print" && !u.printStatus && u.fileState !== "ready").length;
+}
