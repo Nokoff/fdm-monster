@@ -95,6 +95,7 @@ export const GUEST_ROUTES: GuestRoute[] = [
   view("GET", "/farm/live/feeder-resume", ["live"]),
   view("GET", "/farm/live/ai-detection", ["live"]),
   view("GET", "/integrations/heartfelt/next-prints", ["live"]),
+  view("GET", "/integrations/heartfelt/at-risk", ["live"]),
   view("GET", "/integrations/heartfelt/orders", ["live", "webOrders"]),
   view("GET", "/integrations/heartfelt/palette", ["live", "webOrders"]),
   view("GET", "/integrations/heartfelt/units/:ref/thumbnail", ["live", "webOrders"]),

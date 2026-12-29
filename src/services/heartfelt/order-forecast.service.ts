@@ -1,0 +1,116 @@
+import { LiveStatusService } from "@/services/farm/live-status.service";
+import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
+import { HeartfeltSyncService, PRINTED_STAGES, stageLabel } from "./heartfelt-sync.service";
+import { type ForecastOrder, forecastRisks, isWorking, type OrderRisk, parseAttendedHours } from "./order-forecast";
+import { UNKNOWN_PRINT_SECONDS } from "./printer-suggestion";
+
+export interface OrderForecast {
+  at: string;
+  /** Printers that are printing or can take a print; with none, the forecast says little about the orders */
+  workingPrinters: number;
+  orders: OrderRisk[];
+}
+
+/** Farm fork: which website orders will miss their ship-by date at the current pace, from the farm's live state. */
+export class OrderForecastService {
+  /** Every open Live page asks for it, and dates do not move by the second */
+  cacheMs = 30_000;
+  private cached: { at: number; forecast: Promise<OrderForecast> } | null = null;
+
+  constructor(
+    private readonly heartfeltSyncService: HeartfeltSyncService,
+    private readonly liveStatusService: LiveStatusService,
+    private readonly farmDispatchService: FarmDispatchService,
+  ) {}
+
+  attendedHours() {
+    return parseAttendedHours(process.env.FARM_ATTENDED_HOURS);
+  }
+
+  async forecast(): Promise<OrderForecast> {
+    const now = Date.now();
+    if (this.cached && now - this.cached.at < this.cacheMs) return this.cached.forecast;
+    const entry = { at: now, forecast: this.workOut(now) };
+    this.cached = entry;
+    entry.forecast.catch(() => {
+      if (this.cached === entry) this.cached = null;
+    });
+    return entry.forecast;
+  }
+
+  private async workOut(now: number): Promise<OrderForecast> {
+    const [live, farm, orders] = await Promise.all([
+      this.liveStatusService.listLive(),
+      this.farmDispatchService.listStatus(),
+      this.heartfeltSyncService.listOrders(false),
+    ]);
+    const farmById = new Map(farm.map((f) => [f.printerId, f]));
+    const printers = live.map((p) => ({
+      printerId: p.printerId,
+      name: p.name,
+      enabled: p.enabled,
+      online: p.online,
+      state: p.state,
+      remainingSeconds: p.remainingSeconds,
+      printerModel: farmById.get(p.printerId)?.printerModel ?? null,
+      bedClear: p.bedClear,
+      minColours: farmById.get(p.printerId)?.minColours ?? null,
+      maxColours: farmById.get(p.printerId)?.maxColours ?? null,
+      loaded: p.filaments,
+    }));
+
+    // Units on a printer now, or on one that dropped offline mid-print: null when it does not say when it ends
+    const onPrinter = new Map<string, number | null>();
+    /** Finished a moment ago and not ticked off yet */
+    const finished = new Set<string>();
+    for (const p of live) {
+      for (const u of (p.order ?? p.lastPrint?.order)?.units ?? []) {
+        if (p.online && p.state === "complete") finished.add(u.ref);
+        else if (!p.online || p.state === "printing" || p.state === "paused") {
+          const known = p.online && p.remainingSeconds !== null;
+          onPrinter.set(u.ref, known ? now + p.remainingSeconds! * 1000 : null);
+        }
+      }
+    }
+
+    const toForecast = orders.map((o): ForecastOrder => ({
+      orderId: o.id,
+      orderNumber: o.number,
+      shipBy: o.shipBy,
+      express: o.priority === "express",
+      paidAt: o.paidAt,
+      units: o.units
+        .filter(
+          (u) =>
+            !u.removed &&
+            !PRINTED_STAGES.includes(u.stage) &&
+            u.printStatus !== "printed" &&
+            !(finished.has(u.ref) && u.printStatus === "printing"),
+        )
+        .map((u) => {
+          // The website can have it at Printing without the farm seeing the print (started elsewhere)
+          const elsewhere = u.printStatus === "printing" || (u.stage === "printing" && u.printStatus !== "failed");
+          const running = onPrinter.has(u.ref) || elsewhere;
+          return {
+            ref: u.ref,
+            ready:
+              u.fileState === "ready" &&
+              (u.stage === "ready_for_print" || (u.stage === "printing" && u.printStatus === "failed")),
+            stageLabel: u.stage === "ready_for_print" ? "its print file is not on the farm yet" : stageLabel(u.stage),
+            printSeconds: u.printSeconds ?? UNKNOWN_PRINT_SECONDS,
+            sentToPrinterId: u.sentToPrinterId,
+            printing: running ? { endsAt: onPrinter.get(u.ref) ?? null } : null,
+            printerModel: u.printerModel ?? u.printFile?.printer_model ?? null,
+            filaments: u.filaments,
+            colourCount: u.colourCount,
+            unsliced: u.printFile?.kind === "project",
+          };
+        }),
+    }));
+    return {
+      at: new Date(now).toISOString(),
+      workingPrinters: printers.filter(isWorking).length,
+      orders: forecastRisks(toForecast, printers, this.attendedHours(), now),
+    };
+  }
+}

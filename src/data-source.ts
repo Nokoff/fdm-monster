@@ -37,7 +37,13 @@ import { AddFarmCosting1796400000003 } from "@/migrations/1796400000003-AddFarmC
 import { FarmCostSettings } from "@/entities/farm-cost-settings.entity";
 import { FarmOrder, FarmOrderItem } from "@/entities/farm-order.entity";
 import { AddFarmOrders1796400000004 } from "@/migrations/1796400000004-AddFarmOrders";
-import { HeartfeltOrder, HeartfeltStatusEvent, HeartfeltSyncState, HeartfeltUnit } from "@/entities/heartfelt.entity";
+import {
+  HeartfeltOrder,
+  HeartfeltOrderRisk,
+  HeartfeltStatusEvent,
+  HeartfeltSyncState,
+  HeartfeltUnit,
+} from "@/entities/heartfelt.entity";
 import { AddHeartfeltOrders1796400000005 } from "@/migrations/1796400000005-AddHeartfeltOrders";
 import { AddHeartfeltStatusEvents1796400000006 } from "@/migrations/1796400000006-AddHeartfeltStatusEvents";
 import { AddHeartfeltPrintFix1796400000007 } from "@/migrations/1796400000007-AddHeartfeltPrintFix";
@@ -47,6 +53,7 @@ import { AddFarmLiveSettings1796400000009 } from "@/migrations/1796400000009-Add
 import { AddGuestPageAccess1796400000012 } from "@/migrations/1796400000012-AddGuestPageAccess";
 import { AddFeederAutoResume1796400000013 } from "@/migrations/1796400000013-AddFeederAutoResume";
 import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-AddAutoResumeDelays";
+import { AddHeartfeltOrderRisk1796400000015 } from "@/migrations/1796400000015-AddHeartfeltOrderRisk";
 import { AddTangleAutoResume1796400000010 } from "@/migrations/1796400000010-AddTangleAutoResume";
 import { AddPrinterColourRange1796400000010 } from "@/migrations/1796400000010-AddPrinterColourRange";
 import { AddHeartfeltSentTo1796400000011 } from "@/migrations/1796400000011-AddHeartfeltSentTo";
@@ -82,6 +89,7 @@ export const AppDataSource = new DataSource({
     HeartfeltUnit,
     HeartfeltSyncState,
     HeartfeltStatusEvent,
+    HeartfeltOrderRisk,
     FarmLiveSettings,
   ],
   migrations: [
@@ -118,6 +126,7 @@ export const AppDataSource = new DataSource({
     AddGuestPageAccess1796400000012,
     AddFeederAutoResume1796400000013,
     AddAutoResumeDelays1796400000014,
+    AddHeartfeltOrderRisk1796400000015,
   ],
   subscribers: [],
 });

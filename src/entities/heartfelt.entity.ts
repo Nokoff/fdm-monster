@@ -6,7 +6,9 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryColumn,
+  PrimaryGeneratedColumn,
   type Relation,
+  Unique,
   UpdateDateColumn,
 } from "typeorm";
 
@@ -224,6 +226,45 @@ export class HeartfeltSyncState {
 
   @Column({ type: "datetime", nullable: true })
   paletteAt: Date | null;
+}
+
+/**
+ * Farm fork: an order the forecast expected to miss its ship-by date. One row per order and ship-by date, kept after
+ * the risk is over, so what goes wrong and how early it was seen can be looked back on.
+ */
+@Entity()
+@Unique(["orderId", "shipBy"])
+export class HeartfeltOrderRisk {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Column({ type: "varchar" })
+  orderId: string;
+
+  @Column({ type: "varchar" })
+  orderNumber: string;
+
+  @Column({ type: "varchar" })
+  shipBy: string;
+
+  /** too_late | queue | not_ready | no_printer | printing, as last forecast */
+  @Column({ type: "varchar" })
+  cause: string;
+
+  /** When its last unit should be printed, as last forecast; null when no printer can take it */
+  @Column({ type: "varchar", nullable: true })
+  expectedAt: string | null;
+
+  @Column({ type: "datetime" })
+  detectedAt: Date;
+
+  /** When a notification about it went out; null when no channel has taken one yet */
+  @Column({ type: "datetime", nullable: true })
+  notifiedAt: Date | null;
+
+  /** When the forecast had it on time again, or it was printed or cancelled */
+  @Column({ type: "datetime", nullable: true })
+  clearedAt: Date | null;
 }
 
 /** Farm fork: a print status event waiting for, or already sent to, POST /api/print-farm/status. */

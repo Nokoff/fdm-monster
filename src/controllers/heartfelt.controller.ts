@@ -14,6 +14,7 @@ import {
   suggestPrinters,
   type NextPrintCandidate,
 } from "@/services/heartfelt/printer-suggestion";
+import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FileStorageService } from "@/services/file-storage.service";
@@ -39,6 +40,7 @@ export class HeartfeltController {
     private readonly heartfeltStatusService: HeartfeltStatusService,
     private readonly fileStorageService: FileStorageService,
     private readonly heartfeltClient: HeartfeltClient,
+    private readonly orderForecastService: OrderForecastService,
   ) {}
 
   @GET()
@@ -313,6 +315,13 @@ export class HeartfeltController {
     );
     // A list per printer, as the client expects; it holds that printer's one unit
     res.send(Object.fromEntries(Object.entries(assigned).map(([printerId, s]) => [printerId, [s]])));
+  }
+
+  /** Orders that will miss their ship-by date at the current pace, earliest ship-by first */
+  @GET()
+  @route("/at-risk")
+  async atRisk(_req: Request, res: Response) {
+    res.send(await this.orderForecastService.forecast());
   }
 
   private async unitDto(ref: string) {

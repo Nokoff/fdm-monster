@@ -7,13 +7,18 @@ export const NotificationEvent = {
   PrintCancelled: "print.cancelled",
   PrintPaused: "print.paused",
   PrinterOffline: "printer.offline",
+  OrdersAtRisk: "orders.at_risk",
 } as const;
 
+/** Events about the farm's work rather than one printer: sent with `announce`, not `dispatch` */
+export type FarmEventKey = typeof NotificationEvent.OrdersAtRisk;
 export type NotificationEventKey = (typeof NotificationEvent)[keyof typeof NotificationEvent];
 export const notificationEventKeys = Object.values(NotificationEvent) as [
   NotificationEventKey,
   ...NotificationEventKey[],
 ];
+
+export type PrinterEventKey = Exclude<NotificationEventKey, FarmEventKey>;
 
 export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.PrintCompleted,
@@ -21,6 +26,7 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.PrintCancelled,
   NotificationEvent.PrintPaused,
   NotificationEvent.PrinterOffline,
+  NotificationEvent.OrdersAtRisk,
 ];
 
 export const NotificationChannelType = {

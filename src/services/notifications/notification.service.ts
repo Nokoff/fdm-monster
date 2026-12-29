@@ -21,7 +21,8 @@ import {
   MASK_PREFIX,
   NotificationEvent,
   type NotificationChannelInput,
-  type NotificationEventKey,
+  type FarmEventKey,
+  type PrinterEventKey,
   secretConfigKeys,
 } from "./notification.constants";
 import { defaultSenders, type NotificationMessage, type NotificationSender } from "./notification-senders";
@@ -207,7 +208,7 @@ export class NotificationService {
   }
 
   async dispatch(
-    event: NotificationEventKey,
+    event: PrinterEventKey,
     printerId: number,
     details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string },
   ): Promise<DeliveryResult[]> {
@@ -227,8 +228,14 @@ export class NotificationService {
     );
   }
 
+  /** A message about the farm's work, without a printer or picture. Empty when no channel wants the event. */
+  async announce(event: FarmEventKey, message: Omit<NotificationMessage, "event">): Promise<DeliveryResult[]> {
+    const channels = (await this.repository.findBy({ enabled: true })).filter((c) => (c.events ?? []).includes(event));
+    return Promise.all(channels.map((c) => this.deliver(c, { ...message, event })));
+  }
+
   buildMessage(
-    event: NotificationEventKey,
+    event: PrinterEventKey,
     printerId: number,
     printerName: string,
     details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string },
@@ -289,7 +296,7 @@ export class NotificationService {
   }
 
   private dispatchSafe(
-    event: NotificationEventKey,
+    event: PrinterEventKey,
     printerId: number,
     details: Parameters<NotificationService["dispatch"]>[2],
   ) {

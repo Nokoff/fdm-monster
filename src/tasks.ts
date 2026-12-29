@@ -34,6 +34,8 @@ export class ServerTasks {
     registerTask(DITokens.heartfeltSyncTask, TaskPresets.PERIODIC, 20 * 1000, false),
     // Farm fork: tell someone when a printer drops offline mid-print, checked every 10 seconds
     registerTask(DITokens.offlineWatchTask, TaskPresets.PERIODIC, 10 * 1000, false),
+    // Farm fork: record and report orders that will miss their ship-by date, checked every minute
+    registerTask(DITokens.orderRiskTask, TaskPresets.PERIODIC, 60 * 1000, false),
     // Farm fork: when switched on, restart and resume printers after a power cut, every 2 seconds
     registerTask(DITokens.powerLossResumeTask, TaskPresets.PERIODIC, 2000, false),
     // Farm fork: when switched on, resume prints paused by false tangle alerts on chosen toolheads, every 2 seconds
