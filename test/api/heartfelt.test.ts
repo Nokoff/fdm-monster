@@ -23,7 +23,12 @@ import type { FarmDispatchService } from "@/services/farm/farm-dispatch.service"
 import { namedPart, parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
 import { paintedSlots, usedProjectSlots } from "@/services/heartfelt/project-used-slots";
-import { assignNextPrints, suggestPrinters, type SuggestionPrinter } from "@/services/heartfelt/printer-suggestion";
+import {
+  assignNextPrints,
+  isLateToStart,
+  suggestPrinters,
+  type SuggestionPrinter,
+} from "@/services/heartfelt/printer-suggestion";
 import { COLOUR_MATCH_DISTANCE, colourDistance, nearestPaletteName } from "@/services/heartfelt/colour.util";
 import type { Repository } from "typeorm";
 import type { Test } from "supertest";
@@ -301,6 +306,15 @@ describe("printer suggestions", () => {
     });
   });
 
+  it("calls an order late once a print started now would run into its ship-by day", () => {
+    const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime();
+    expect(isLateToStart("2026-12-10", 6 * 3600, at(9, 17))).toBe(false);
+    expect(isLateToStart("2026-12-10", 6 * 3600, at(9, 18))).toBe(true);
+    expect(isLateToStart("2026-12-10", null, at(9, 23))).toBe(false);
+    expect(isLateToStart("2026-12-10", null, at(10, 0))).toBe(true);
+    expect(isLateToStart(null, 6 * 3600, at(9, 18))).toBe(false);
+  });
+
   it("prints an order's units together before starting another order", () => {
     const refs = (printers: Parameters<typeof assignNextPrints>[0], units: Parameters<typeof assignNextPrints>[1]) =>
       Object.fromEntries(Object.entries(assignNextPrints(printers, units)).map(([id, s]) => [id, s.ref]));
@@ -315,6 +329,12 @@ describe("printer suggestions", () => {
     // An express order goes before both, whatever its colours
     const express = { ...candidate("ORD-0009-1", null, ["#1E88E5"]), express: true };
     expect(refs([idle], [urgent, { ...second, orderStarted: true }, express])).toEqual({ "1": "ORD-0009-1" });
+
+    // An order late to start comes after express, before orders already started
+    const late = { ...candidate("ORD-0008-1", "2026-11-01", ["#1E88E5"]), lateToStart: true };
+    const all = [urgent, { ...second, orderStarted: true }, late];
+    expect(refs([idle], all)).toEqual({ "1": "ORD-0008-1" });
+    expect(refs([idle], [...all, express])).toEqual({ "1": "ORD-0009-1" });
 
     // Once one unit of an order is picked, its other unit goes to the next printer ahead of a more urgent order
     const first = candidate("ORD-0002-1", "2026-12-20", ["#FEE5A5"]);

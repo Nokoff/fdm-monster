@@ -105,6 +105,8 @@ export interface NextPrintCandidate extends SuggestionUnit {
   needsSlicing: boolean;
   /** The website marks the order as express */
   express?: boolean;
+  /** The order must have started printing by now to be ready before its ship-by day */
+  lateToStart?: boolean;
   /** Another unit of this order is already printed, queued or on a printer */
   orderStarted?: boolean;
 }
@@ -118,6 +120,7 @@ export interface NextPrintSuggestion {
   engraving: string | null;
   shipBy: string | null;
   express: boolean;
+  lateToStart: boolean;
   operationsUrl: string | null;
   needsSlicing: boolean;
   matchedColours: number;
@@ -130,13 +133,24 @@ export interface NextPrintSuggestion {
   coloursChecked: boolean;
 }
 
+/**
+ * Whether a print of this length started now would run into its ship-by day, as the Live page's "late to start" says it.
+ * Without a print time, only once that day has begun.
+ */
+export function isLateToStart(shipBy: string | null | undefined, printSeconds: number | null | undefined, now: number) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(shipBy ?? "");
+  if (!m) return false;
+  const shipDay = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  return shipDay - (printSeconds ?? 0) * 1000 <= now;
+}
+
 const BUSY = ["printing", "paused"];
 /** States whose Live card shows a next print. Any other printer must not take a unit it would hide. */
 const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
 
 /**
  * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Express orders go first, as
- * in the Live page's queue. Then units of orders already started, including orders started by an earlier pick here, so an order's units print together. Within that,
+ * in the Live page's queue, then orders that are late to start. Then units of orders already started, including orders started by an earlier pick here, so an order's units print together. Within that,
  * every printer and unit pairing is scored as in suggestPrinters (spool swaps and the wait until the printer is free)
  * and the best is taken first. Equal scores go to the earliest ship-by date, then to a printer already on that order.
  * A printer is left out when no unit it can print is left. Keyed by printer id.
@@ -159,6 +173,7 @@ export function assignNextPrints(
   const started = new Set(candidates.filter((c) => c.orderStarted).map((c) => c.orderNumber));
   const rank = (a: (typeof pairs)[number], b: (typeof pairs)[number]) =>
     Number(!!b.unit.express) - Number(!!a.unit.express) ||
+    Number(!!b.unit.lateToStart) - Number(!!a.unit.lateToStart) ||
     Number(started.has(b.unit.orderNumber)) - Number(started.has(a.unit.orderNumber)) ||
     a.fit.score - b.fit.score ||
     (a.unit.shipBy ?? "9999").localeCompare(b.unit.shipBy ?? "9999") ||
@@ -186,6 +201,7 @@ export function assignNextPrints(
       engraving: unit.engraving ?? null,
       shipBy: unit.shipBy,
       express: !!unit.express,
+      lateToStart: !!unit.lateToStart,
       operationsUrl: unit.operationsUrl,
       needsSlicing: unit.needsSlicing,
       matchedColours: fit.matchedColours,

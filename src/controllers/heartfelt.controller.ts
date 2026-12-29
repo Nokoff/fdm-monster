@@ -8,7 +8,12 @@ import { isGuestOnly } from "@/constants/guest-access.constants";
 import { validateInput } from "@/handlers/validators";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
-import { assignNextPrints, suggestPrinters, type NextPrintCandidate } from "@/services/heartfelt/printer-suggestion";
+import {
+  assignNextPrints,
+  isLateToStart,
+  suggestPrinters,
+  type NextPrintCandidate,
+} from "@/services/heartfelt/printer-suggestion";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { FileStorageService } from "@/services/file-storage.service";
@@ -237,6 +242,21 @@ export class HeartfeltController {
       );
       if (begun) started.add(o.number);
     }
+    // One unit still to print that is late makes the order late: its units print together
+    const now = Date.now();
+    const late = new Set(
+      orders
+        .filter((o) =>
+          o.units.some(
+            (u) =>
+              !u.removed &&
+              u.printStatus !== "printed" &&
+              u.printStatus !== "printing" &&
+              isLateToStart(o.shipBy, u.printSeconds, now),
+          ),
+        )
+        .map((o) => o.number),
+    );
     const candidates: NextPrintCandidate[] = orders
       .filter((o) => o.status === "paid")
       .flatMap((o) =>
@@ -261,6 +281,7 @@ export class HeartfeltController {
             engraving: u.engraving,
             shipBy: o.shipBy,
             express: o.priority === "express",
+            lateToStart: late.has(o.number),
             operationsUrl: u.operationsUrl,
             needsSlicing: u.printFile?.kind === "project",
             unsliced: u.printFile?.kind === "project",
