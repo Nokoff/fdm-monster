@@ -65,6 +65,31 @@ describe(LiveStatusService.name, () => {
     expect((await service.listLive())[1]).toMatchObject({ state: "idle", online: true, error: null });
   });
 
+  it("remembers what a printer was printing when it drops offline, until it is back", async () => {
+    const service = makeService();
+    let stats: object | null = { state: "printing", filename: "a.gcode" };
+    vi.stubGlobal("fetch", async () => {
+      if (!stats) throw new Error("fetch failed");
+      return new Response(
+        JSON.stringify({ result: { status: { print_stats: stats, virtual_sdcard: { progress: 0.4 } } } }),
+      );
+    });
+    const first = async () => (await service.listLive())[0];
+    expect(await first()).toMatchObject({ state: "printing", lastPrint: null });
+
+    stats = null;
+    await first();
+    expect(await first()).toMatchObject({ online: false, fileName: null, lastPrint: { fileName: "a.gcode" } });
+
+    stats = { state: "complete", filename: "a.gcode" };
+    await first();
+    await tick();
+    expect(await first()).toMatchObject({ state: "complete", lastPrint: null });
+    stats = null;
+    await first();
+    expect(await first()).toMatchObject({ online: false, lastPrint: null });
+  });
+
   it("keeps a printer's last answer through one slow reply, but not for long", async () => {
     const { silent } = stubPrinters();
     const service = makeService();

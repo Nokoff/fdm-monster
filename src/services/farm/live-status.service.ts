@@ -26,7 +26,17 @@ export interface LivePrinterDto extends LiveJob {
   order: FileOrderMatch | null;
   /** Someone marked the bed clear since the last print ended (Farm's bed-clear flag) */
   bedClear: boolean;
+  /** On an offline printer that was in the middle of a print: what it was doing when last heard from */
+  lastPrint: LastPrint | null;
   updatedAt: string;
+}
+
+export interface LastPrint {
+  fileName: string | null;
+  progress: number | null;
+  remainingSeconds: number | null;
+  order: FileOrderMatch | null;
+  seenAt: string;
 }
 
 /** Klipper reads a new file's metadata a moment after its print starts: ask again soon when it had none yet */
@@ -72,6 +82,8 @@ export class LiveStatusService {
   /** Older than this, a printer's last answer says nothing about now */
   staleAfterMs = 15_000;
   private readonly feeds = new Map<string, PrinterFeed>();
+  /** The running print of each printer, for when it drops offline */
+  private readonly lastPrints = new Map<number, LastPrint>();
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -123,7 +135,15 @@ export class LiveStatusService {
         const order = error
           ? null
           : await this.heartfeltSyncService.describeFile(job.fileName, job.state).catch(() => null);
-        return { ...base, ...job, order, online: job.state !== "offline", error };
+        const online = job.state !== "offline";
+        if (job.state === "printing" || job.state === "paused") {
+          const { fileName, progress, remainingSeconds } = job;
+          this.lastPrints.set(printer.id, { fileName, progress, remainingSeconds, order, seenAt: base.updatedAt });
+        } else if (online || !printer.enabled) {
+          this.lastPrints.delete(printer.id);
+        }
+        const lastPrint = online ? null : (this.lastPrints.get(printer.id) ?? null);
+        return { ...base, ...job, order, online, error, lastPrint };
       }),
     );
   }
