@@ -247,7 +247,7 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
         jsonrpc: "2.0",
         method: "server.connection.identify",
         params: {
-          client_name: "FDM Monster",
+          client_name: "Heartfelt Creations Print Farm",
           version: this.serverVersion,
           type: "other",
           url: AppConstants.githubUrl,
