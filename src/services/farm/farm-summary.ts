@@ -33,7 +33,8 @@ export interface EndedPrint {
 }
 
 export interface SummaryFacts {
-  kind: SummaryKind;
+  /** "now" for a call to the owner, at any time of the day */
+  kind: SummaryKind | "now";
   now: number;
   /** Prints that ended since then are counted */
   since: number;
@@ -146,7 +147,7 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
     facts.push(`No orders from the website since ${clock(f.ordersStaleSince, f.now)}: this may be out of date`);
   if (facts.length) sections.push(facts);
 
-  const head = f.kind === "morning" ? "☀️ Morning" : "🌙 Evening";
+  const head = { morning: "☀️ Morning", evening: "🌙 Evening", now: "The farm now" }[f.kind];
   const todo = needs.length ? `${count(needs.length, "thing")} to do` : "nothing to do";
   return {
     title: `${head}: ${printing.length} of ${enabled.length} printing, ${todo}`,

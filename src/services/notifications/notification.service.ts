@@ -19,12 +19,14 @@ import { printerStateChanged, type PrinterStateChangedEvent } from "@/state/prin
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import {
   MASK_PREFIX,
+  NotificationChannelType,
   NotificationEvent,
   type NotificationChannelInput,
   type FarmEventKey,
   type PrinterEventKey,
   secretConfigKeys,
 } from "./notification.constants";
+import { CallSkippedError, WhatsappCallService } from "./whatsapp-call.service";
 import { defaultSenders, type NotificationMessage, type NotificationSender } from "./notification-senders";
 
 export interface NotificationChannelDto {
@@ -55,7 +57,7 @@ function formatDuration(seconds?: number): string | null {
 
 /**
  * Farm fork: stores notification channels and turns print job lifecycle events (emitted for every
- * printer type by PrintJobService) into Telegram / ntfy / webhook messages, with a camera snapshot
+ * printer type by PrintJobService) into Telegram / ntfy / webhook messages or a WhatsApp call, with a camera snapshot
  * from the printer's proxied camera when available.
  */
 export class NotificationService {
@@ -75,6 +77,7 @@ export class NotificationService {
     private readonly printerCache: PrinterCache,
     private readonly cameraHubService: CameraHubService,
     private readonly powerLossResumeService: PowerLossResumeService,
+    private readonly whatsappCallService: WhatsappCallService,
   ) {
     this.logger = loggerFactory(NotificationService.name);
     this.repository = typeormService.getDataSource().getRepository(NotificationChannel);
@@ -201,7 +204,7 @@ export class NotificationService {
       body: `Channel "${channel.name}" is set up correctly.`,
       tags: ["white_check_mark"],
     };
-    if (channel.attachSnapshot) {
+    if (channel.attachSnapshot && channel.type !== NotificationChannelType.Whatsapp) {
       message.image = await this.anySnapshot();
     }
     return this.deliver(channel, message);
@@ -218,7 +221,9 @@ export class NotificationService {
     const printerName = await this.printerCache.getNameAsync(printerId).catch(() => `Printer ${printerId}`);
     const message = this.buildMessage(event, printerId, printerName, details);
     // An offline printer's camera is offline too: waiting for a picture would only delay the message
-    const wantsSnapshot = event !== NotificationEvent.PrinterOffline && channels.some((c) => c.attachSnapshot);
+    const wantsSnapshot =
+      event !== NotificationEvent.PrinterOffline &&
+      channels.some((c) => c.attachSnapshot && c.type !== NotificationChannelType.Whatsapp);
     if (wantsSnapshot) {
       message.image = await this.snapshotForPrinter(printerId);
     }
@@ -283,13 +288,20 @@ export class NotificationService {
   }
 
   private async deliver(channel: NotificationChannel, message: NotificationMessage): Promise<DeliveryResult> {
+    const call = channel.type === NotificationChannelType.Whatsapp;
     const sender = this.senders[channel.type];
-    if (!sender) return { channelId: channel.id, ok: false, error: `Unknown channel type ${channel.type}` };
+    if (!sender && !call) return { channelId: channel.id, ok: false, error: `Unknown channel type ${channel.type}` };
     try {
-      await sender.send(channel.config ?? {}, message);
+      if (call) await this.whatsappCallService.call(channel, message);
+      else await sender.send(channel.config ?? {}, message);
       return { channelId: channel.id, ok: true };
     } catch (e) {
       const error = (e as Error).message;
+      // Not a failure, but nobody was told either: an event only this channel gets stays due
+      if (e instanceof CallSkippedError) {
+        this.logger.debug(`No call via '${channel.name}' about ${message.event}: ${error}`);
+        return { channelId: channel.id, ok: false, error };
+      }
       this.logger.warn(`Notification via ${channel.type} channel '${channel.name}' failed: ${error}`);
       return { channelId: channel.id, ok: false, error };
     }

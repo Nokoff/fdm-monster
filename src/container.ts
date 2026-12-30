@@ -65,6 +65,8 @@ import { FarmAlertTask } from "./tasks/farm-alert.task";
 import { FarmSummaryTask } from "./tasks/farm-summary.task";
 import { NextPrintService } from "./services/heartfelt/next-print.service";
 import { FarmAiService } from "./services/farm-ai/farm-ai.service";
+import { FarmSummaryService } from "./services/farm/farm-summary.service";
+import { WhatsappCallService } from "./services/notifications/whatsapp-call.service";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -148,6 +150,8 @@ export function configureContainer() {
     [di.farmSummaryTask]: asClass(FarmSummaryTask).singleton(),
     [di.nextPrintService]: asClass(NextPrintService).singleton(),
     [di.farmAiService]: asClass(FarmAiService).singleton(),
+    [di.farmSummaryService]: asClass(FarmSummaryService).singleton(),
+    [di.whatsappCallService]: asClass(WhatsappCallService).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

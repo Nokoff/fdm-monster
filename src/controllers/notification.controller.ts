@@ -12,7 +12,7 @@ import {
   notificationIdParamSchema,
 } from "@/services/notifications/notification.constants";
 
-/** Farm fork: admin-only management of Telegram / ntfy / webhook notification channels. */
+/** Farm fork: admin-only management of Telegram / ntfy / webhook / WhatsApp call notification channels. */
 @route(AppConstants.apiRoute + "/notifications")
 @before([authenticate(), authorizeRoles([ROLES.ADMIN]), demoUserNotAllowed])
 export class NotificationController {

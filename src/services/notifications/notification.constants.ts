@@ -35,10 +35,19 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.EveningSummary,
 ];
 
+/** A phone call interrupts: only what stops production or puts an order at risk, unless more is picked */
+export const defaultCallEvents: NotificationEventKey[] = [
+  NotificationEvent.PrintPaused,
+  NotificationEvent.PrinterOffline,
+  NotificationEvent.OrdersAtRisk,
+];
+export const DEFAULT_CALLS_PER_DAY = 3;
+
 export const NotificationChannelType = {
   Telegram: "telegram",
   Ntfy: "ntfy",
   Webhook: "webhook",
+  Whatsapp: "whatsapp",
 } as const;
 
 /** Config keys that are secrets: masked when sent to clients, preserved when a masked value comes back. */
@@ -46,6 +55,7 @@ export const secretConfigKeys: Record<string, string[]> = {
   telegram: ["botToken"],
   ntfy: ["accessToken"],
   webhook: ["secret"],
+  whatsapp: ["apiKey"],
 };
 
 export const MASK_PREFIX = "••••";
@@ -77,6 +87,24 @@ const webhookConfig = z.object({
   secret: z.string().trim().optional(),
 });
 
+/** A WhatsApp call by an ElevenLabs agent */
+const whatsappConfig = z.object({
+  apiKey: z.string().trim().min(1, "apiKey is required"),
+  agentId: z.string().trim().min(1, "agentId is required"),
+  /** The id WhatsApp gives the calling number, not the number itself */
+  phoneNumberId: z.string().trim().regex(/^\d+$/, "phoneNumberId is the number's id, digits only"),
+  /** Who to call. WhatsApp wants the number with country code, digits only */
+  userNumber: z
+    .string()
+    .transform((v) => v.replace(/[\s()+-]/g, ""))
+    .refine((v) => /^[1-9]\d{7,14}$/.test(v), "userNumber needs its country code, e.g. +27 82 000 0000"),
+  /** The approved WhatsApp template that asks for permission to call */
+  templateName: z.string().trim().min(1, "templateName is required"),
+  templateLanguage: z.string().trim().min(2).default("en"),
+  maxCallsPerDay: z.coerce.number().int().min(1).max(20).default(DEFAULT_CALLS_PER_DAY),
+  apiBase: httpUrl.optional(),
+});
+
 const base = {
   name: z.string().trim().min(1).max(80),
   enabled: z.boolean().default(true),
@@ -88,6 +116,12 @@ export const notificationChannelSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("telegram"), config: telegramConfig }),
   z.object({ ...base, type: z.literal("ntfy"), config: ntfyConfig }),
   z.object({ ...base, type: z.literal("webhook"), config: webhookConfig }),
+  z.object({
+    ...base,
+    type: z.literal("whatsapp"),
+    events: z.array(z.enum(notificationEventKeys)).default(defaultCallEvents),
+    config: whatsappConfig,
+  }),
 ]);
 
 export type NotificationChannelInput = z.infer<typeof notificationChannelSchema>;
