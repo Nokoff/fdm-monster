@@ -233,6 +233,11 @@ export class NotificationService {
     );
   }
 
+  /** Whether any channel would get this event */
+  async isWanted(event: FarmEventKey): Promise<boolean> {
+    return (await this.repository.findBy({ enabled: true })).some((c) => (c.events ?? []).includes(event));
+  }
+
   /** A message about the farm's work, without a printer or picture. Empty when no channel wants the event. */
   async announce(event: FarmEventKey, message: Omit<NotificationMessage, "event">): Promise<DeliveryResult[]> {
     const channels = (await this.repository.findBy({ enabled: true })).filter((c) => (c.events ?? []).includes(event));

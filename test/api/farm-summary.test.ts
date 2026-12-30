@@ -3,6 +3,7 @@ import { setupTestApp } from "../test-server";
 import { DITokens } from "@/container.tokens";
 import { FarmSummary } from "@/entities/farm-summary.entity";
 import { PrintJob } from "@/entities/print-job.entity";
+import type { FarmAiService } from "@/services/farm-ai/farm-ai.service";
 import type { LivePrinterDto, LiveStatusService } from "@/services/farm/live-status.service";
 import type { NotificationService } from "@/services/notifications/notification.service";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
@@ -31,6 +32,8 @@ describe("farm summary", () => {
   let live: LivePrinterDto[];
   let resolve: <T>(token: string) => T;
   const announce = vi.fn();
+  const advice = vi.fn();
+  const isWanted = vi.fn();
   const at = (day: number, h: number, m = 0) => new Date(2026, 0, day, h, m).getTime();
 
   beforeAll(async () => {
@@ -50,6 +53,10 @@ describe("farm summary", () => {
     announce.mockReset().mockResolvedValue([{ channelId: 1, ok: true }]);
     vi.spyOn(resolve<LiveStatusService>(DITokens.liveStatusService), "listLive").mockImplementation(async () => live);
     vi.spyOn(resolve<NotificationService>(DITokens.notificationService), "announce").mockImplementation(announce);
+    vi.spyOn(resolve<NotificationService>(DITokens.notificationService), "isWanted").mockImplementation(isWanted);
+    vi.spyOn(resolve<FarmAiService>(DITokens.farmAiService), "advice").mockImplementation(advice);
+    isWanted.mockReset().mockResolvedValue(true);
+    advice.mockReset().mockResolvedValue(null);
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -87,6 +94,46 @@ describe("farm summary", () => {
     now += 60_000;
     await task.run();
     expect(await rows.find()).toMatchObject([{ kind: "morning", dueAt: new Date(at(5, 7)), sentAt: new Date(now) }]);
+  });
+
+  it("puts Claude's advice last, asking once however often it is sent again", async () => {
+    // Each planned moment gets its own advice, so not one another test used
+    now = at(6, 7);
+    advice.mockResolvedValue("Claude's advice:\n- Clear Printer 2 first");
+    announce.mockResolvedValue([{ channelId: 1, ok: false }]);
+    await task.run();
+    now += 60_000;
+    await task.run();
+    expect(advice.mock.calls).toEqual([["morning"]]);
+    expect(announce.mock.calls[1][1].body).toMatch(
+      /Clear the bed: Printer 2[^]*\n\nClaude's advice:\n- Clear Printer 2 first$/,
+    );
+
+    // By now it may be about a bed that is long clear
+    now += 30 * 60_000;
+    announce.mockResolvedValue([{ channelId: 1, ok: true }]);
+    await task.run();
+    expect(advice).toHaveBeenCalledTimes(1);
+    expect(announce.mock.calls[2][1].body).not.toContain("Claude");
+  });
+
+  it("does not ask for advice nobody would get, or twice while waiting for it", async () => {
+    now = at(7, 7);
+    isWanted.mockResolvedValue(false);
+    await task.run();
+    expect(advice).not.toHaveBeenCalled();
+    expect(await rows.count()).toBe(0);
+
+    isWanted.mockResolvedValue(true);
+    let finish!: (text: string | null) => void;
+    advice.mockReturnValue(new Promise((r) => (finish = r)));
+    const first = task.run();
+    await vi.waitFor(() => expect(advice).toHaveBeenCalled());
+    await task.run();
+    finish(null);
+    await first;
+    expect(advice).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledTimes(1);
   });
 
   it("sends nothing on a quiet day, also when a print starts just after", async () => {

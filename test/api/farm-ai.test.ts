@@ -114,6 +114,41 @@ describe("farm AI", () => {
     expect(await rows.find()).toMatchObject([{ answer: null, inputTokens: 150 }]);
   });
 
+  it("writes advice for the summary, or says why not, or nothing", async () => {
+    answers(200, reply([text("- Clear P1 first")]));
+    expect(await service.advice("evening")).toBe("Claude's advice:\n- Clear P1 first");
+    expect(JSON.stringify(sent(0).messages)).toMatch(/farm_now.*evening summary/);
+    expect(await rows.find()).toMatchObject([
+      { question: "(Advice for the evening summary)", answer: "- Clear P1 first" },
+    ]);
+
+    answers(200, reply([text("NONE.")]));
+    expect(await service.advice("morning")).toBeNull();
+
+    // Whole lines only
+    answers(200, reply([text(`- ${"a".repeat(400)}\n- ${"b".repeat(400)}`)]));
+    expect(await service.advice("morning")).toBe(`Claude's advice:\n- ${"a".repeat(400)}`);
+
+    expect(await service.advice("morning")).toBe("No advice from Claude: Today's limit of 3 questions is used up");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    expect(await service.advice("morning")).toBeNull();
+    expect(claude).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not hold the summary up when Claude is slow", async () => {
+    claude.mockImplementation(
+      (_url, init) => new Promise((_, no) => init.signal.addEventListener("abort", () => no(new Error("aborted")))),
+    );
+    const usual = service.adviceTimeoutMs;
+    service.adviceTimeoutMs = 300;
+    try {
+      expect(await service.advice("morning")).toBe("No advice from Claude: it took too long");
+    } finally {
+      service.adviceTimeoutMs = usual;
+    }
+    expect(await rows.count()).toBe(0);
+  });
+
   it("answers one question at a time and refuses an empty one", async () => {
     let finish!: (r: Response) => void;
     claude.mockImplementationOnce(() => new Promise((r) => (finish = r)));

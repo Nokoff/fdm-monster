@@ -41,6 +41,15 @@ What the facts mean:
 - A unit can print once it is at Ready to Print and its file is on the farm. If it must be sliced, someone has to prepare the file in the slicer first.
 - Prints are started by a person, during the working hours.`;
 
+const ADVICE_FORMAT = `Look up the open orders and the suggested next prints first. Then write at most 3 lines, each starting with "- " and under 140 characters, most important first, with the reason when it is not obvious. Name printers and give order numbers. No greeting, heading or closing. The summary already lists which printers need someone, which orders will be late, what finished and failed, and how many prints are ready: do not repeat that, say what to do with it. If you have nothing useful to add, answer only NONE.`;
+
+const ADVICE = {
+  morning: `The morning summary is about to go to the owner's phone, as the working hours start. Write the advice that goes under it: what to do first and in which order, so that the most urgent orders get printed and printers stop standing still. ${ADVICE_FORMAT}`,
+  evening: `The evening summary is about to go to the owner's phone, an hour before the working hours end. Write the advice that goes under it: what to start or prepare before leaving, so that printers work through the night on what is most urgent. ${ADVICE_FORMAT}`,
+};
+/** A summary is read at a glance and has to fit in a notification */
+const MAX_ADVICE_LENGTH = 600;
+
 export interface FarmAiTurn {
   question: string;
   answer: string;
@@ -50,7 +59,7 @@ export interface FarmAiTurn {
 export class FarmAiError extends Error {}
 
 /**
- * Farm fork: answers questions about the farm with Claude. It gets facts from farm-facts.ts and has no tool that
+ * Farm fork: answers questions about the farm, and writes advice for the summaries, with Claude. It gets facts from farm-facts.ts and has no tool that
  * changes anything. Nothing else depends on it: without a key or a connection the farm runs as before.
  */
 export class FarmAiService {
@@ -58,7 +67,10 @@ export class FarmAiService {
   private readonly questions: Repository<FarmAiQuestion>;
   private readonly alerts: Repository<FarmAlert>;
   private readonly jobs: Repository<PrintJob>;
-  private busy = false;
+  /** The question being answered */
+  private current: Promise<unknown> | null = null;
+  /** The summary does not wait longer than this for advice */
+  adviceTimeoutMs = 120_000;
   /** The connection to Claude, replaceable in tests */
   fetch: typeof fetch | undefined;
 
@@ -85,55 +97,97 @@ export class FarmAiService {
 
   /** `history`: the conversation so far, as the page shows it */
   async ask(question: string, history: FarmAiTurn[]): Promise<{ answer: string; left: number }> {
-    const { configured, limit, left } = await this.status();
-    if (!configured) throw new FarmAiError("The AI is not set up: ANTHROPIC_API_KEY is missing on the server");
-    if (!left) throw new FarmAiError(`Today's limit of ${limit} questions is used up`);
+    const left = await this.checkAllowed();
     // One at a time keeps the count right and a double click from costing twice
-    if (this.busy) throw new FarmAiError("Still answering another question. Try again in a moment.");
-    this.busy = true;
+    if (this.current) throw new FarmAiError("Still answering another question. Try again in a moment.");
+    return { answer: await this.askNow(question, question, history), left: left - 1 };
+  }
+
+  /**
+   * What goes under the morning or evening summary: Claude's advice, or why there is none. Null when the AI is not set
+   * up or has nothing to add. Never throws: the summary goes out either way.
+   */
+  async advice(kind: keyof typeof ADVICE): Promise<string | null> {
+    if (!this.apiKey()) return null;
+    const signal = AbortSignal.timeout(this.adviceTimeoutMs);
     try {
-      const row = await this.questions.save(
-        this.questions.create({ askedAt: new Date(), question, answer: null, model: MODEL }),
-      );
-      try {
-        row.answer = await this.answer(question, history, row);
-      } finally {
-        // A question that never got through does not count
-        if (row.inputTokens) await this.questions.save(row);
-        else await this.questions.delete(row.id);
-      }
-      return { answer: row.answer, left: left - 1 };
-    } finally {
-      this.busy = false;
+      while (this.current) await this.current;
+      await this.checkAllowed();
+      const text = await this.askNow(`(Advice for the ${kind} summary)`, ADVICE[kind], [], signal);
+      return /^none\W*$/i.test(text) ? null : `Claude's advice:\n${shortened(text)}`;
+    } catch (e) {
+      if (!(e instanceof FarmAiError)) this.logger.error(`No advice for the summary: ${(e as Error).message}`);
+      const why = signal.aborted ? "it took too long" : e instanceof FarmAiError ? e.message : "see the server log";
+      return `No advice from Claude: ${why}`;
     }
   }
 
-  private async answer(question: string, history: FarmAiTurn[], row: FarmAiQuestion): Promise<string> {
+  /** How many questions are left today; throws when none can be asked */
+  private async checkAllowed() {
+    const { configured, limit, left } = await this.status();
+    if (!configured) throw new FarmAiError("The AI is not set up: ANTHROPIC_API_KEY is missing on the server");
+    if (!left) throw new FarmAiError(`Today's limit of ${limit} questions is used up`);
+    return left;
+  }
+
+  /** `label`: what to keep as the question */
+  private async askNow(label: string, question: string, history: FarmAiTurn[], signal?: AbortSignal): Promise<string> {
+    const asking = this.askAndKeep(label, question, history, signal);
+    this.current = asking.catch(() => {});
+    try {
+      return await asking;
+    } finally {
+      this.current = null;
+    }
+  }
+
+  private async askAndKeep(label: string, question: string, history: FarmAiTurn[], signal?: AbortSignal) {
+    const row = await this.questions.save(
+      this.questions.create({ askedAt: new Date(), question: label, answer: null, model: MODEL }),
+    );
+    try {
+      return (row.answer = await this.answer(question, history, row, signal));
+    } finally {
+      // A question that never got through does not count
+      if (row.inputTokens) await this.questions.save(row);
+      else await this.questions.delete(row.id);
+    }
+  }
+
+  private async answer(
+    question: string,
+    history: FarmAiTurn[],
+    row: FarmAiQuestion,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const state = await this.currentState();
     const client = new Anthropic({ apiKey: this.apiKey(), timeout: 90_000, maxRetries: 1, fetch: this.fetch });
     let last: Anthropic.Beta.BetaMessage | undefined;
     try {
-      const runner = client.beta.messages.toolRunner({
-        model: MODEL,
-        max_tokens: 16000,
-        max_iterations: MAX_ROUNDS,
-        output_config: { effort: "medium" },
-        // Should a safety check wrongly decline a question, another Claude model answers it
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-        // Do not have the conversation kept on Claude's side between requests
-        thread: false,
-        cache_control: { type: "ephemeral" },
-        system: INSTRUCTIONS,
-        tools: this.tools(),
-        messages: [
-          ...history.flatMap((t) => [
-            { role: "user" as const, content: t.question },
-            { role: "assistant" as const, content: t.answer },
-          ]),
-          { role: "user", content: `<farm_now>\n${JSON.stringify(state)}\n</farm_now>\n\n${question}` },
-        ],
-      });
+      const runner = client.beta.messages.toolRunner(
+        {
+          model: MODEL,
+          max_tokens: 16000,
+          max_iterations: MAX_ROUNDS,
+          output_config: { effort: "medium" },
+          // Should a safety check wrongly decline a question, another Claude model answers it
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+          // Do not have the conversation kept on Claude's side between requests
+          thread: false,
+          cache_control: { type: "ephemeral" },
+          system: INSTRUCTIONS,
+          tools: this.tools(),
+          messages: [
+            ...history.flatMap((t) => [
+              { role: "user" as const, content: t.question },
+              { role: "assistant" as const, content: t.answer },
+            ]),
+            { role: "user", content: `<farm_now>\n${JSON.stringify(state)}\n</farm_now>\n\n${question}` },
+          ],
+        },
+        { signal },
+      );
       for await (const message of runner) {
         last = message;
         const u = message.usage;
@@ -248,6 +302,13 @@ export class FarmAiService {
     const limit = Number(set);
     return set && Number.isInteger(limit) && limit >= 0 ? limit : DEFAULT_DAILY_LIMIT;
   }
+}
+
+/** Whole lines, as many as fit */
+function shortened(text: string) {
+  if (text.length <= MAX_ADVICE_LENGTH) return text;
+  const end = text.lastIndexOf("\n", MAX_ADVICE_LENGTH);
+  return end > 0 ? text.slice(0, end).trimEnd() : `${text.slice(0, MAX_ADVICE_LENGTH - 1)}…`;
 }
 
 const startOfDay = () => new Date(new Date().setHours(0, 0, 0, 0));
