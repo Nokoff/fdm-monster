@@ -22,7 +22,7 @@ const REQUEST_TIMEOUT_MS = 15000;
 
 export class NotificationDeliveryError extends Error {}
 
-async function ensureOk(res: Response, what: string) {
+export async function ensureOk(res: Response, what: string) {
   if (!res.ok) {
     const text = (await res.text().catch(() => "")).slice(0, 300);
     throw new NotificationDeliveryError(`${what} returned HTTP ${res.status}${text ? `: ${text}` : ""}`);

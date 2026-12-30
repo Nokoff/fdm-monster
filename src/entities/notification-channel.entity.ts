@@ -1,7 +1,7 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from "typeorm";
 
 /**
- * Farm fork: a destination for print notifications (Telegram chat, ntfy topic or generic webhook).
+ * Farm fork: a destination for print notifications (Telegram chat, ntfy topic, generic webhook or WhatsApp call).
  * `config` holds the channel-specific settings, including secrets; never send it to clients unmasked.
  */
 @Entity()
@@ -12,7 +12,7 @@ export class NotificationChannel {
   @Column()
   name: string;
 
-  /** "telegram" | "ntfy" | "webhook" */
+  /** "telegram" | "ntfy" | "webhook" | "whatsapp" */
   @Column({ type: "varchar" })
   type: string;
 
