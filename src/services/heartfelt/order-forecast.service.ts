@@ -46,7 +46,10 @@ export class OrderForecastService {
 
   private async settings(): Promise<FarmLiveSettings> {
     const existing = await this.settingsRepository.findOneBy({ id: 1 });
-    return existing ?? this.settingsRepository.save(this.settingsRepository.create({ id: 1 }));
+    if (existing) return existing;
+    // On a new farm several services can get here at once
+    await this.settingsRepository.createQueryBuilder().insert().values({ id: 1 }).orIgnore().execute();
+    return this.settingsRepository.findOneByOrFail({ id: 1 });
   }
 
   async forecast(): Promise<OrderForecast> {

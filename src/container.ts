@@ -63,6 +63,8 @@ import { OrderRiskTask } from "./tasks/order-risk.task";
 import { FarmAlertService } from "./services/farm/farm-alert.service";
 import { FarmAlertTask } from "./tasks/farm-alert.task";
 import { FarmSummaryTask } from "./tasks/farm-summary.task";
+import { NextPrintService } from "./services/heartfelt/next-print.service";
+import { FarmAiService } from "./services/farm-ai/farm-ai.service";
 import { JwtService } from "./services/authentication/jwt.service";
 import { AuthService } from "./services/authentication/auth.service";
 import { throttling, ThrottlingOptions } from "@octokit/plugin-throttling";
@@ -144,6 +146,8 @@ export function configureContainer() {
     [di.farmAlertService]: asClass(FarmAlertService).singleton(),
     [di.farmAlertTask]: asClass(FarmAlertTask).singleton(),
     [di.farmSummaryTask]: asClass(FarmSummaryTask).singleton(),
+    [di.nextPrintService]: asClass(NextPrintService).singleton(),
+    [di.farmAiService]: asClass(FarmAiService).singleton(),
     [di.printerService]: asClass(PrinterService),
     [di.printerMaintenanceLogService]: asClass(PrinterMaintenanceLogService),
     [di.printerTagService]: asClass(PrinterTagService),

@@ -55,6 +55,8 @@ import { AddFeederAutoResume1796400000013 } from "@/migrations/1796400000013-Add
 import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-AddAutoResumeDelays";
 import { FarmAlert } from "@/entities/farm-alert.entity";
 import { FarmSummary } from "@/entities/farm-summary.entity";
+import { FarmAiQuestion } from "@/entities/farm-ai-question.entity";
+import { AddFarmAiQuestions1796400000019 } from "@/migrations/1796400000019-AddFarmAiQuestions";
 import { AddFarmSummary1796400000018 } from "@/migrations/1796400000018-AddFarmSummary";
 import { AddFarmAlerts1796400000017 } from "@/migrations/1796400000017-AddFarmAlerts";
 import { AddHeartfeltOrderRisk1796400000015 } from "@/migrations/1796400000015-AddHeartfeltOrderRisk";
@@ -98,6 +100,7 @@ export const AppDataSource = new DataSource({
     FarmLiveSettings,
     FarmAlert,
     FarmSummary,
+    FarmAiQuestion,
   ],
   migrations: [
     InitSqlite1706829146617,
@@ -137,6 +140,7 @@ export const AppDataSource = new DataSource({
     AddAttendedHours1796400000016,
     AddFarmAlerts1796400000017,
     AddFarmSummary1796400000018,
+    AddFarmAiQuestions1796400000019,
   ],
   subscribers: [],
 });

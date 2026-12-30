@@ -1,0 +1,168 @@
+/**
+ * Farm fork: the farm's facts in the form the AI gets them. Everything it is told goes through here, so this is where
+ * what leaves the farm is decided: never customer names, engravings, personalisation, order notes, file names or
+ * links. Pure functions, so that can be tested.
+ */
+import type { FarmAlert } from "@/entities/farm-alert.entity";
+import type { PrintJob } from "@/entities/print-job.entity";
+import type { OpenFarmAlert } from "@/services/farm/farm-alert.service";
+import type { LivePrinterDto } from "@/services/farm/live-status.service";
+import { type HeartfeltOrderDto, PRINTED_STAGES, stageLabel } from "@/services/heartfelt/heartfelt-sync.service";
+import type { NextPrintSuggestion } from "@/services/heartfelt/printer-suggestion";
+
+/** Server time in words ("Mon 5 Jan 14:05"): the AI should not have to convert time zones */
+export function when(at: Date | string | number) {
+  const d = new Date(at);
+  const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  return `${day} ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+const hours = (seconds: number) => Math.round(seconds / 360) / 10;
+
+/** A printer's message can name the file, and a file is often named after the figurine */
+function withoutFile(text: string | null | undefined, fileName: string | null | undefined): string | null {
+  if (!text) return null;
+  const name = fileName?.split("/").pop();
+  if (!name) return text;
+  const base = name.replace(/\.(gcode\.3mf|3mf|gcode|bgcode)$/i, "");
+  return [fileName!, name, base].filter(Boolean).reduce((t, n) => t.split(n).join("the file"), text);
+}
+
+export function printerFacts(printers: (LivePrinterDto & { alerts: OpenFarmAlert[] })[], now: number) {
+  return printers.map((p) => {
+    if (!p.enabled) return { name: p.name, state: "switched off in the app" };
+    const order = p.order ?? p.lastPrint?.order;
+    return {
+      name: p.name,
+      state: p.online ? p.state : "offline",
+      progressPercent: p.online ? p.progress : (p.lastPrint?.progress ?? null),
+      doneAt:
+        p.online && p.state === "printing" && p.remainingSeconds !== null
+          ? when(now + p.remainingSeconds * 1000)
+          : undefined,
+      lastSeen: !p.online && p.lastPrint ? when(p.lastPrint.seenAt) : undefined,
+      units: order?.units.map((u) => u.ref),
+      bedClear: p.state === "printing" ? undefined : p.bedClear,
+      loaded: p.filaments
+        .filter((f) => f.loaded)
+        .map((f) => [f.label, f.type, f.name ?? f.color].filter(Boolean).join(" ")),
+      needs: p.alerts.map((a) => ({
+        what: a.title,
+        // An offline printer's detail names the figurine it was printing
+        detail: a.id.endsWith(":offline") ? undefined : (withoutFile(a.detail, p.fileName) ?? undefined),
+        urgent: a.severity === "critical" || undefined,
+        since: when(a.since),
+        action: a.action,
+      })),
+    };
+  });
+}
+
+/** Paid orders with something left to print, earliest ship-by first */
+export function orderFacts(orders: HeartfeltOrderDto[], printers: Pick<LivePrinterDto, "printerId" | "name">[]) {
+  const printerName = new Map(printers.map((p) => [p.printerId, p.name]));
+  return orders
+    .filter((o) => o.status === "paid")
+    .map((o) => {
+      const units = o.units.filter((u) => !u.removed);
+      const toPrint = units.filter((u) => u.printStatus !== "printed" && !PRINTED_STAGES.includes(u.stage));
+      return {
+        order: o.number,
+        shipBy: o.shipBy?.slice(0, 10) ?? null,
+        express: o.priority === "express" || undefined,
+        unitsPrinted: units.length - toPrint.length,
+        toPrint: toPrint.map((u) => ({
+          unit: u.ref,
+          product: u.shortName ?? u.sku ?? undefined,
+          stage: stageLabel(u.stage),
+          print: u.printStatus ?? undefined,
+          printHours: u.printSeconds === null ? undefined : hours(u.printSeconds),
+          fileOnFarm: u.fileState === "ready",
+          mustBeSliced: u.printFile?.kind === "project" || undefined,
+          sentTo: u.sentToPrinterId === null ? undefined : printerName.get(u.sentToPrinterId),
+        })),
+      };
+    })
+    .filter((o) => o.toPrint.length)
+    .sort((a, b) => (a.shipBy ?? "9999").localeCompare(b.shipBy ?? "9999"));
+}
+
+export function nextPrintFacts(
+  next: Record<string, NextPrintSuggestion>,
+  printers: Pick<LivePrinterDto, "printerId" | "name">[],
+) {
+  return printers.flatMap((p) => {
+    const s = next[p.printerId];
+    if (!s) return [];
+    const spool = (f: { paletteName: string | null; color: string }) => f.paletteName ?? f.color;
+    return [
+      {
+        printer: p.name,
+        unit: s.ref,
+        shipBy: s.shipBy?.slice(0, 10) ?? null,
+        express: s.express || undefined,
+        lateToStart: s.lateToStart || undefined,
+        mustBeSliced: s.needsSlicing || undefined,
+        coloursLoaded: s.coloursChecked ? `${s.matchedColours} of ${s.neededColours}` : "not known",
+        coloursToLoad: s.missing.map(spool),
+      },
+    ];
+  });
+}
+
+const MAX_PROBLEMS = 25;
+
+type EndedJob = Pick<PrintJob, "printerName" | "status" | "fileName" | "statusReason" | "startedAt" | "endedAt">;
+
+/** What ended, per printer, and the newest prints that went wrong */
+export function printHistoryFacts(jobs: EndedJob[]) {
+  const perPrinter = new Map<string, { finished: number; failed: number; cancelled: number; seconds: number }>();
+  for (const j of jobs) {
+    const name = j.printerName ?? "unknown";
+    const row = perPrinter.get(name) ?? { finished: 0, failed: 0, cancelled: 0, seconds: 0 };
+    if (j.status === "COMPLETED") row.finished++;
+    else if (j.status === "FAILED") row.failed++;
+    else row.cancelled++;
+    if (j.startedAt && j.endedAt) row.seconds += (j.endedAt.getTime() - j.startedAt.getTime()) / 1000;
+    perPrinter.set(name, row);
+  }
+  const problems = jobs
+    .filter((j) => j.status !== "COMPLETED")
+    .sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime());
+  return {
+    perPrinter: [...perPrinter].map(([printer, { seconds, ...n }]) => ({ printer, ...n, printHours: hours(seconds) })),
+    problems: problems.slice(0, MAX_PROBLEMS).map((j) => ({
+      printer: j.printerName ?? "unknown",
+      what: j.status.toLowerCase(),
+      at: when(j.endedAt!),
+      reason: withoutFile(j.statusReason, j.fileName),
+    })),
+    problemsNotListed: Math.max(0, problems.length - MAX_PROBLEMS) || undefined,
+  };
+}
+
+const MAX_ALERT_ROWS = 40;
+
+type PastAlert = Pick<FarmAlert, "printerName" | "title" | "startedAt" | "endedAt">;
+
+/** How often and how long each printer needed someone, longest first */
+export function alertHistoryFacts(rows: PastAlert[], now: number) {
+  const groups = new Map<string, { printer: string; what: string; times: number; minutes: number; longest: number }>();
+  for (const r of rows) {
+    const key = `${r.printerName}|${r.title}`;
+    const g = groups.get(key) ?? { printer: r.printerName, what: r.title, times: 0, minutes: 0, longest: 0 };
+    const minutes = ((r.endedAt?.getTime() ?? now) - r.startedAt.getTime()) / 60_000;
+    g.times++;
+    g.minutes += minutes;
+    g.longest = Math.max(g.longest, minutes);
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.minutes - a.minutes)
+    .slice(0, MAX_ALERT_ROWS)
+    .map(({ minutes, longest, ...g }) => ({
+      ...g,
+      totalMinutes: Math.round(minutes),
+      longestMinutes: Math.round(longest),
+    }));
+}

@@ -39,7 +39,9 @@ export class PowerLossResumeService {
   async getSettings(): Promise<FarmLiveSettings> {
     const existing = await this.settingsRepository.findOneBy({ id: 1 });
     if (existing) return existing;
-    return this.settingsRepository.save(this.settingsRepository.create({ id: 1 }));
+    // On a new farm several services can get here at once
+    await this.settingsRepository.createQueryBuilder().insert().values({ id: 1 }).orIgnore().execute();
+    return this.settingsRepository.findOneByOrFail({ id: 1 });
   }
 
   async updateSettings(input: Partial<Omit<FarmLiveSettings, "id">>): Promise<FarmLiveSettings> {

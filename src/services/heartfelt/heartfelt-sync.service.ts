@@ -373,10 +373,11 @@ export class HeartfeltSyncService {
   }
 
   async getState(): Promise<HeartfeltSyncState> {
-    return (
-      (await this.stateRepository.findOneBy({ id: 1 })) ??
-      (await this.stateRepository.save(this.stateRepository.create({ id: 1, palette: [] })))
-    );
+    const state = await this.stateRepository.findOneBy({ id: 1 });
+    if (state) return state;
+    // On a new farm several callers can get here at once
+    await this.stateRepository.createQueryBuilder().insert().values({ id: 1, palette: [] }).orIgnore().execute();
+    return this.stateRepository.findOneByOrFail({ id: 1 });
   }
 
   async status(): Promise<HeartfeltStatusDto> {
