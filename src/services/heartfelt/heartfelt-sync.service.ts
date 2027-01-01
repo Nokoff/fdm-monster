@@ -104,6 +104,12 @@ export const stageIndex = (stage: string | null | undefined) => {
 };
 export const isKnownStage = (stage: string | null | undefined) => STAGE_ORDER.includes(stage ?? "");
 
+/** How often the website is asked for orders */
+export function pollIntervalMs() {
+  const s = Number(process.env.HEARTFELT_POLL_SECONDS);
+  return (Number.isFinite(s) && s >= 15 ? s : 60) * 1000;
+}
+
 /** A stopped print may still be resumed (power loss): its unit is only given up on after this long */
 const ENDED_JOB_GRACE_MS = 15 * 60_000;
 const RETRY_FAILED_DOWNLOAD_MS = 10 * 60_000;
@@ -619,6 +625,17 @@ export class HeartfeltSyncService {
     if (!pf.sha256 || !pf.size_bytes) return "awaiting_checksum";
     if (u.fileStorageId) return "stale";
     return "pending";
+  }
+
+  /** Paid units that wait at Ready to Print for a file whose download failed or has yet to be tried */
+  async missingFiles(): Promise<{ ref: string; version: number; error: string | null }[]> {
+    const units = await this.unitRepository.find({
+      where: { removed: false, stage: PRINTABLE_STAGE, order: { status: "paid" } },
+    });
+    return units
+      .filter((u) => u.printStatus !== "printing" && u.printStatus !== "printed")
+      .filter((u) => ["error", "pending", "stale"].includes(this.fileState(u)))
+      .map((u) => ({ ref: u.ref, version: u.printFile!.version, error: u.fileError }));
   }
 
   private projectFilamentsChecked = false;

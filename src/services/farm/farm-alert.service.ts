@@ -1,7 +1,8 @@
 import { IsNull, type Repository } from "typeorm";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlert } from "@/entities/farm-alert.entity";
-import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
+import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
+import { HeartfeltSyncService, pollIntervalMs } from "@/services/heartfelt/heartfelt-sync.service";
 import { PrintQueueService } from "@/services/print-queue.service";
 import { LiveStatusService, type LivePrinterDto } from "./live-status.service";
 import { PowerLossResumeService } from "./power-loss-resume.service";
@@ -14,6 +15,25 @@ import {
   utilisation,
   waitingUnits,
 } from "./farm-alerts";
+import {
+  type FailingFile,
+  failingFiles,
+  FILES_FAILED_ID,
+  filesFailedAlert,
+  isStalledId,
+  isWebsiteId,
+  namesUnit,
+  ordersStaleAlert,
+  ordersStaleSince,
+  type StallClock,
+  stallClock,
+  stalledAlert,
+  START_MS,
+  STATUS_STUCK_ID,
+  STATUS_STUCK_MS,
+  statusStuckAlert,
+  TROUBLE_MS,
+} from "./silent-failures";
 
 export interface OpenFarmAlert extends FarmAlertItem {
   since: string;
@@ -58,6 +78,17 @@ export class FarmAlertService {
   private current = new Set<string>();
   private lowUse: FarmAlertItem | null = null;
   private lowUseSince: number | null = null;
+  /** How long each printer's print has stood still. In memory only: after a restart it starts again. */
+  private readonly stalls = new Map<number, StallClock>();
+  /** What is wrong with the website link, each with since when */
+  private website: { alert: FarmAlertItem; since: number }[] = [];
+  /** Just started: whether the website link works is not known yet */
+  private websiteStarting = false;
+  /** Null until they have been looked at */
+  private failing: FailingFile[] | null = null;
+  private startedAt: number | null = null;
+  /** When the orders last were not coming through; since the start, as far as anyone knows */
+  private cutOffAt = 0;
   private loading: Promise<void> | undefined;
   /** An alert that goes away and comes back within this is the same alert */
   graceMs = 60_000;
@@ -72,6 +103,7 @@ export class FarmAlertService {
     private readonly heartfeltSyncService: HeartfeltSyncService,
     private readonly printQueueService: PrintQueueService,
     private readonly powerLossResumeService: PowerLossResumeService,
+    private readonly heartfeltStatusService: HeartfeltStatusService,
   ) {
     this.repository = typeormService.getDataSource().getRepository(FarmAlert);
   }
@@ -92,7 +124,7 @@ export class FarmAlertService {
   async listLive(): Promise<(LivePrinterDto & { alerts: OpenFarmAlert[] })[]> {
     const printers = await this.liveStatusService.listLive();
     await this.observe(printers);
-    return printers.map((p) => ({ ...p, alerts: alertsFor(p, this.now()).map((a) => this.withSince(a)) }));
+    return printers.map((p) => ({ ...p, alerts: this.alertsOf(p, this.now()).map((a) => this.withSince(a)) }));
   }
 
   /** Everything that needs someone now: each printer's alerts and the farm's own */
@@ -106,9 +138,17 @@ export class FarmAlertService {
     const printers = await this.liveStatusService.listLive();
     await this.load();
     await this.checkLowUse(printers);
+    await this.checkWebsite();
     await this.observe(printers);
     await this.save();
     return printers;
+  }
+
+  /** The silent failures among the alerts, as last seen: these have no other message */
+  silentFailures(): OpenFarmAlert[] {
+    return [...this.current]
+      .filter((id) => isStalledId(id) || isWebsiteId(id))
+      .map((id) => this.withSince(this.tracked.get(id)!.alert));
   }
 
   /** Units ready to print plus jobs in the farm's queue */
@@ -118,6 +158,11 @@ export class FarmAlertService {
       this.heartfeltSyncService.listOrders(false),
     ]);
     return queued + waitingUnits(orders, printers);
+  }
+
+  private alertsOf(p: LivePrinterDto, now: number): FarmAlertItem[] {
+    const stalled = stalledAlert(p, this.stalls.get(p.printerId), now);
+    return stalled ? [stalled, ...alertsFor(p, now)] : alertsFor(p, now);
   }
 
   private withSince(alert: FarmAlertItem): OpenFarmAlert {
@@ -150,26 +195,94 @@ export class FarmAlertService {
   private async observe(printers: LivePrinterDto[]) {
     await this.load();
     const now = this.now();
-    const alerts = printers.flatMap((p) => alertsFor(p, now));
+    this.watchStalls(printers, now);
+    const alerts = printers.flatMap((p) => this.alertsOf(p, now));
     if (this.lowUse) alerts.push(this.lowUse);
+    alerts.push(...this.website.map((w) => w.alert));
     this.current = new Set(alerts.map((a) => a.id));
     for (const alert of alerts) {
       const known = this.tracked.get(alert.id);
       if (known) Object.assign(known, { alert, lastSeen: now });
       else {
-        const since = alert.id === LOW_USE_ID ? (this.lowUseSince ?? now) : now;
+        const since = this.startOf(alert) ?? now;
         this.tracked.set(alert.id, { alert, since, lastSeen: now, rowId: null, saved: "" });
       }
     }
     const held = heldAlerts(this.current);
     for (const [id, t] of this.tracked) {
       if (this.current.has(id)) continue;
-      if (held(id)) t.lastSeen = now;
+      if (held(id) || (this.websiteStarting && isWebsiteId(id))) t.lastSeen = now;
       else if (now - t.lastSeen > this.graceMs) {
         this.tracked.delete(id);
         if (t.rowId !== null) this.ended.set(t.rowId, t.lastSeen);
       }
     }
+  }
+
+  /** When it began, for alerts that only show once something has lasted */
+  private startOf(alert: FarmAlertItem): number | null | undefined {
+    if (alert.id === LOW_USE_ID) return this.lowUseSince;
+    if (isStalledId(alert.id)) return this.stalls.get(alert.printerId!)?.movedAt;
+    return this.website.find((w) => w.alert.id === alert.id)?.since;
+  }
+
+  private watchStalls(printers: LivePrinterDto[], now: number) {
+    const known = new Set(printers.map((p) => p.printerId));
+    for (const id of this.stalls.keys()) if (!known.has(id)) this.stalls.delete(id);
+    for (const p of printers) {
+      const still = stallClock(this.stalls.get(p.printerId) ?? null, p, now);
+      if (still) this.stalls.set(p.printerId, still);
+      else this.stalls.delete(p.printerId);
+    }
+  }
+
+  /**
+   * Whether orders, files and status updates get through. A website that is down stops all three: that is one alert,
+   * about the orders. So nothing new is raised about the other two while the orders do not come through either, nor
+   * until they had time to catch up afterwards.
+   */
+  private async checkWebsite() {
+    // Kept until the new answer is complete: a Live page can ask in between
+    this.website = await this.websiteTrouble();
+  }
+
+  private async websiteTrouble() {
+    const found: { alert: FarmAlertItem; since: number }[] = [];
+    const now = this.now();
+    if (this.startedAt === null) this.startedAt = this.cutOffAt = now;
+    const configured = this.heartfeltSyncService.isConfigured();
+    this.websiteStarting = configured && now - this.startedAt < START_MS;
+    if (!configured) return found;
+
+    const [state, missing] = await Promise.all([
+      this.heartfeltSyncService.getState(),
+      this.heartfeltSyncService.missingFiles(),
+    ]);
+    // Failed before a restart: it does not have to last its time again
+    const old = this.failing ? undefined : this.tracked.get(FILES_FAILED_ID);
+    this.failing = failingFiles(this.failing ?? [], missing, now, (ref) =>
+      old && namesUnit(old.alert, ref) ? old.since : null,
+    );
+    if (this.websiteStarting) return found;
+
+    const lastSuccess = state.lastSuccessAt ? new Date(state.lastSuccessAt).getTime() : null;
+    const stale = ordersStaleSince(lastSuccess, this.startedAt, now, pollIntervalMs());
+    if (stale !== null) {
+      this.cutOffAt = now;
+      found.push({ alert: ordersStaleAlert(lastSuccess, state.lastError, now), since: stale });
+    }
+    const lasted = (id: string, since: number, ms: number) =>
+      now - since > ms && (this.tracked.has(id) || (!state.lastError && now - this.cutOffAt > ms));
+
+    const stuck = stale === null ? await this.heartfeltStatusService.stuck() : null;
+    if (stuck && lasted(STATUS_STUCK_ID, stuck.since, STATUS_STUCK_MS)) {
+      found.push({ alert: statusStuckAlert(stuck, now), since: stuck.since });
+    }
+    const failed = this.failing.filter((f) => lasted(FILES_FAILED_ID, f.since, TROUBLE_MS));
+    if (failed.length) {
+      found.push({ alert: filesFailedAlert(failed), since: Math.min(...failed.map((f) => f.since)) });
+    }
+    return found;
   }
 
   private async checkLowUse(printers: LivePrinterDto[]) {

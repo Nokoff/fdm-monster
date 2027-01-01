@@ -4,8 +4,9 @@
  */
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
 import { type AttendedHours, isWorking, type OrderRisk, riskLine } from "@/services/heartfelt/order-forecast";
-import { clock, type FarmAlertItem, notPrintingBecause } from "./farm-alerts";
+import { clock, type FarmAlertItem, LOW_USE_ID, notPrintingBecause } from "./farm-alerts";
 import type { LivePrinterDto } from "./live-status.service";
+import { ORDERS_STALE_ID } from "./silent-failures";
 
 export type SummaryKind = "morning" | "evening";
 
@@ -65,14 +66,15 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 function needsSomeone({ alerts, printers, waiting }: SummaryFacts): string[] {
   const rank = { critical: 0, warning: 1, info: 2 };
   const groups = new Map<string, string[]>();
-  const add = (what: string, name: string) => {
+  const add = (what: string, name?: string) => {
     const names = groups.get(what) ?? [];
-    if (!names.includes(name)) groups.set(what, [...names, name]);
+    groups.set(what, name === undefined || names.includes(name) ? names : [...names, name]);
   };
   for (const a of [...alerts].sort((x, y) => rank[x.severity] - rank[y.severity])) {
     // Low utilisation: the printers that stand still are listed by why
-    if (a.printerId === null) continue;
-    if (a.id.includes(":complete:")) add("Clear the bed", a.printerName);
+    if (a.id === LOW_USE_ID) continue;
+    if (a.printerId === null) add(a.detail ? `${a.title} (${a.detail})` : a.title);
+    else if (a.id.includes(":complete:")) add("Clear the bed", a.printerName);
     else if (a.kind === "workflow") {
       add(a.title, a.orderNumber ? `order #${a.orderNumber}${a.unit ? ` unit ${a.unit}` : ""}` : a.printerName);
     }
@@ -86,7 +88,7 @@ function needsSomeone({ alerts, printers, waiting }: SummaryFacts): string[] {
     if (why === "clear the bed") add("Clear the bed", p.name);
     else if (why === "idle" && waiting) add("Start a print", p.name);
   }
-  return [...groups].map(([what, names]) => `${what}: ${names.join(", ")}`);
+  return [...groups].map(([what, names]) => (names.length ? `${what}: ${names.join(", ")}` : what));
 }
 
 const printerOnline = (printers: LivePrinterDto[], a: FarmAlertItem) =>
@@ -143,7 +145,8 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
     f.noFile && `${f.noFile} without a print file on the farm`,
   ].filter(Boolean);
   if (work.length) facts.push(`Prints: ${work.join(", ")}`);
-  if (f.ordersStaleSince !== null)
+  // Already among what needs someone once the alert about it is out
+  if (f.ordersStaleSince !== null && !f.alerts.some((a) => a.id === ORDERS_STALE_ID))
     facts.push(`No orders from the website since ${clock(f.ordersStaleSince, f.now)}: this may be out of date`);
   if (facts.length) sections.push(facts);
 

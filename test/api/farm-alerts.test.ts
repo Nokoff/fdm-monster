@@ -1,10 +1,12 @@
-import type { Repository } from "typeorm";
+import { IsNull, type Repository } from "typeorm";
 import { setupTestApp } from "../test-server";
 import { AppConstants } from "@/server.constants";
 import { DITokens } from "@/container.tokens";
 import { FarmAlert } from "@/entities/farm-alert.entity";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import type { LivePrinterDto, LiveStatusService } from "@/services/farm/live-status.service";
+import type { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
+import type { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import type { PrintQueueService } from "@/services/print-queue.service";
 import type { NotificationService } from "@/services/notifications/notification.service";
 import type { TypeormService } from "@/services/typeorm/typeorm.service";
@@ -48,6 +50,7 @@ describe("farm alerts", () => {
       resolve(DITokens.heartfeltSyncService),
       resolve(DITokens.printQueueService),
       resolve(DITokens.powerLossResumeService),
+      resolve(DITokens.heartfeltStatusService),
     );
     service.now = () => now;
     (task as any).farmAlertService = service;
@@ -70,7 +73,7 @@ describe("farm alerts", () => {
     await rows.clear();
     now = new Date(2026, 0, 5, 10).getTime();
     task.now = () => now;
-    (task as any).retryAt = 0;
+    (task as any).retryAt = (task as any).silentRetryAt = 0;
     live = [printer(1), printer(2)];
     queued = 0;
     announce.mockReset().mockResolvedValue([{ channelId: 1, ok: true }]);
@@ -177,6 +180,153 @@ describe("farm alerts", () => {
       await seconds(120);
       expect(announce).toHaveBeenCalledTimes(2);
       expect((await row()).notifiedAt).not.toBeNull();
+    });
+  });
+
+  describe("a stalled print", () => {
+    const at = (progress: number) => [printer(1, { progress, layer: 5 }), printer(2, { state: "idle" })];
+
+    it("is reported once, also at night, and is one row from when it last moved", async () => {
+      now = new Date(2026, 0, 5, 23).getTime();
+      live = at(41);
+      await seconds(60);
+      live = at(42);
+      const moved = now + 15_000;
+      await seconds(1800);
+      expect(announce).not.toHaveBeenCalled();
+      await seconds(3600);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce.mock.calls[0]).toMatchObject([
+        "farm.silent_failure",
+        { title: "🐌 Printer 1: print not moving", urgent: true, printerId: 1 },
+      ]);
+      expect(announce.mock.calls[0][1].body).toMatch(/^No progress since 23:01, at 42%, layer 5\n/);
+      expect(await rows.find()).toMatchObject([{ key: "1:stalled", printerId: 1, startedAt: new Date(moved) }]);
+
+      const [shown] = await (task as any).farmAlertService.listLive();
+      expect(shown.alerts).toMatchObject([{ id: "1:stalled", since: new Date(moved).toISOString() }]);
+      live = at(43);
+      await seconds(120);
+      expect((await rows.find())[0].endedAt).not.toBeNull();
+    });
+
+    it("is tried again until a channel took it", async () => {
+      announce.mockResolvedValue([{ channelId: 1, ok: false }]);
+      live = at(42);
+      await seconds(1830);
+      expect(announce).toHaveBeenCalledTimes(1);
+      await seconds(30);
+      expect(announce).toHaveBeenCalledTimes(1);
+      announce.mockResolvedValue([{ channelId: 1, ok: true }]);
+      await seconds(600);
+      expect(announce).toHaveBeenCalledTimes(2);
+    });
+
+    it("starts its clock again after a restart", async () => {
+      live = at(42);
+      await seconds(1500);
+      restart();
+      await seconds(1500);
+      expect(await rows.count()).toBe(0);
+    });
+  });
+
+  describe("the website link", () => {
+    let lastSuccessAt: Date | null;
+    let lastError: string | null;
+    let missing: { ref: string; version: number; error: string | null }[];
+    let stuck: { waiting: number; since: number; error: string | null } | null;
+    const MINUTES = 60;
+    /** Time passes while the orders keep coming */
+    const healthy = async (minutes: number) => {
+      for (let i = 0; i < minutes; i++) {
+        lastSuccessAt = new Date(now);
+        await seconds(60);
+      }
+    };
+    const open = async () => (await rows.findBy({ endedAt: IsNull() })).map((r) => r.key).sort();
+
+    beforeEach(() => {
+      const sync = resolve<HeartfeltSyncService>(DITokens.heartfeltSyncService);
+      const status = resolve<HeartfeltStatusService>(DITokens.heartfeltStatusService);
+      lastSuccessAt = new Date(now);
+      lastError = null;
+      missing = [];
+      stuck = null;
+      vi.spyOn(sync, "isConfigured").mockReturnValue(true);
+      vi.spyOn(sync, "getState").mockImplementation(async () => ({ lastSuccessAt, lastError, palette: [] }) as any);
+      vi.spyOn(sync, "missingFiles").mockImplementation(async () => missing);
+      vi.spyOn(status, "stuck").mockImplementation(async () => stuck);
+    });
+
+    it("sends one alert when nothing gets through, and lets the rest catch up afterwards", async () => {
+      await healthy(10);
+      const since = lastSuccessAt!;
+      lastError = "fetch failed";
+      stuck = { waiting: 2, since: now, error: "fetch failed" };
+      missing = [{ ref: "ORD-0001-1", version: 1, error: "fetch failed" }];
+      await seconds(28 * MINUTES);
+      expect(await open()).toEqual([]);
+      await seconds(30 * MINUTES);
+      expect(await open()).toEqual(["farm:orders-stale"]);
+      expect((await rows.find())[0].startedAt).toEqual(since);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce.mock.calls[0][1]).toMatchObject({ title: "⚠️ Website orders not arriving" });
+      expect(announce.mock.calls[0][1].body).toContain("None since 10:09: cannot be reached");
+
+      lastError = null;
+      await healthy(20);
+      expect(await open()).toEqual([]);
+      missing = [];
+      await healthy(20);
+      expect(await open()).toEqual(["farm:status-stuck"]);
+    });
+
+    it("waits for the working hours", async () => {
+      await healthy(10);
+      now = new Date(2026, 0, 5, 23).getTime();
+      await seconds(5 * MINUTES);
+      expect(await open()).toEqual(["farm:orders-stale"]);
+      expect(announce).not.toHaveBeenCalled();
+      now = new Date(2026, 0, 6, 8).getTime();
+      await seconds(15);
+      expect(announce).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives the farm time to catch up after a start", async () => {
+      lastSuccessAt = new Date(now - 10 * 3600_000);
+      await seconds(4 * MINUTES);
+      await healthy(40);
+      expect(await rows.count()).toBe(0);
+    });
+
+    it("keeps an alert through a restart, without a second message", async () => {
+      await seconds(40 * MINUTES);
+      expect(announce).toHaveBeenCalledTimes(1);
+      restart();
+      await seconds(3 * 3600);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(await rows.find()).toMatchObject([{ key: "farm:orders-stale", endedAt: null }]);
+    });
+
+    it("names the units whose files fail, through retries and a restart", async () => {
+      missing = [{ ref: "ORD-0001-1", version: 1, error: "Download returned HTTP 404" }];
+      await healthy(20);
+      missing = [{ ref: "ORD-0001-1", version: 1, error: null }];
+      await healthy(1);
+      missing = [{ ref: "ORD-0001-1", version: 1, error: "Download returned HTTP 404" }];
+      await healthy(8);
+      expect(await rows.count()).toBe(0);
+      await healthy(5);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce.mock.calls[0][1].body).toContain("ORD-0001-1: not found (HTTP 404)");
+      restart();
+      await healthy(10);
+      expect(await rows.find()).toMatchObject([{ key: "farm:files-failed", endedAt: null }]);
+      missing = [];
+      await healthy(3);
+      expect(await open()).toEqual([]);
+      expect(announce).toHaveBeenCalledTimes(1);
     });
   });
 

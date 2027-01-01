@@ -4,8 +4,9 @@ import type { LoggerService } from "@/handlers/logger";
 import { FarmAlert } from "@/entities/farm-alert.entity";
 import type { TaskService } from "@/services/interfaces/task.interfaces";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
-import { FarmAlertService } from "@/services/farm/farm-alert.service";
+import { FarmAlertService, type OpenFarmAlert } from "@/services/farm/farm-alert.service";
 import { LOW_USE_ID, notPrintingBecause } from "@/services/farm/farm-alerts";
+import { isStalledId } from "@/services/farm/silent-failures";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { isAttended } from "@/services/heartfelt/order-forecast";
@@ -14,9 +15,10 @@ import { NotificationEvent } from "@/services/notifications/notification.constan
 
 /**
  * Farm fork: keeps the alerts and their history going without a Live page open, and sends one message when too few
- * printers print while work waits. Failed and paused prints, printers lost mid-print and late orders have their own
- * messages, so the other alerts send nothing here. Quiet outside the hours someone is there: a farm that stood still
- * overnight is reported in the morning.
+ * printers print while work waits, and one for each failure that shows nowhere else (a stalled print, a website link
+ * that stopped). Failed and paused prints, printers lost mid-print and late orders have their own messages, so the
+ * other alerts send nothing here. Quiet outside the hours someone is there: a farm that stood still overnight is
+ * reported in the morning. Only a stalled print is reported at any hour, as a paused one is.
  */
 export class FarmAlertTask implements TaskService {
   private readonly logger: LoggerService;
@@ -26,6 +28,7 @@ export class FarmAlertTask implements TaskService {
   /** Try again until one channel got the message */
   retryMs = 60_000;
   private retryAt = 0;
+  private silentRetryAt = 0;
   /** The clock, replaceable in tests */
   now = () => Date.now();
 
@@ -43,14 +46,43 @@ export class FarmAlertTask implements TaskService {
   async run() {
     const printers = await this.farmAlertService.update();
     const now = this.now();
-    if (now < this.retryAt || !isAttended(now, await this.orderForecastService.attendedHours())) return;
+    const attended = isAttended(now, await this.orderForecastService.attendedHours());
+    await this.reportSilentFailures(now, attended);
+    if (attended) await this.reportLowUse(printers, now);
+  }
+
+  private async reportSilentFailures(now: number, attended: boolean) {
+    if (now < this.silentRetryAt) return;
+    for (const alert of this.farmAlertService.silentFailures()) {
+      if (!attended && !isStalledId(alert.id)) continue;
+      const row = await this.dueRow(alert.id, now);
+      if (!row) continue;
+      const results = await this.notificationService.announce(
+        NotificationEvent.SilentFailure,
+        silentFailureMessage(alert),
+      );
+      if (results.some((r) => r.ok)) {
+        await this.repository.update(row.id, { notifiedAt: new Date(now) });
+        this.logger.log(`Reported ${alert.id}: ${alert.detail}`);
+      } else this.silentRetryAt = now + this.retryMs;
+    }
+  }
+
+  /** The alert's row in the history, when nobody was told about it yet nor about the same thing a short while ago */
+  private async dueRow(key: string, now: number): Promise<FarmAlert | null> {
+    const row = await this.repository.findOneBy({ key, endedAt: IsNull(), notifiedAt: IsNull() });
+    if (!row) return null;
+    const recent = { key, notifiedAt: MoreThan(new Date(now - this.cooldownMs)) };
+    return (await this.repository.existsBy(recent)) ? null : row;
+  }
+
+  private async reportLowUse(printers: LivePrinterDto[], now: number) {
+    if (now < this.retryAt) return;
     // The network or the whole farm is off: that is not about starting prints
     if (!printers.some((p) => p.enabled && p.online)) return;
 
-    const row = await this.repository.findOneBy({ key: LOW_USE_ID, endedAt: IsNull(), notifiedAt: IsNull() });
+    const row = await this.dueRow(LOW_USE_ID, now);
     if (!row) return;
-    const recent = { key: LOW_USE_ID, notifiedAt: MoreThan(new Date(now - this.cooldownMs)) };
-    if (await this.repository.existsBy(recent)) return;
     const waiting = await this.farmAlertService.countWaiting(printers);
     // It may just have ended: the row closes a little later
     if (!waiting) return;
@@ -75,4 +107,18 @@ export class FarmAlertTask implements TaskService {
       tags: ["zzz"],
     };
   }
+}
+
+function silentFailureMessage(a: OpenFarmAlert) {
+  const body = `${a.detail}\n${a.action}.`;
+  if (a.printerId === null) return { title: `⚠️ ${a.title}`, body, tags: ["warning"] };
+  return {
+    title: `🐌 ${a.printerName}: ${a.title.toLowerCase()}`,
+    body,
+    tags: ["snail", "warning"],
+    // Stops production until someone looks, as a pause does
+    urgent: true,
+    printerId: a.printerId,
+    printerName: a.printerName,
+  };
 }

@@ -1,7 +1,7 @@
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { LoggerService } from "@/handlers/logger";
 import type { TaskService } from "@/services/interfaces/task.interfaces";
-import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
+import { HeartfeltSyncService, pollIntervalMs } from "@/services/heartfelt/heartfelt-sync.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
 
@@ -23,14 +23,9 @@ export class HeartfeltSyncTask implements TaskService {
     this.logger = loggerFactory(HeartfeltSyncTask.name);
   }
 
-  private pollIntervalMs() {
-    const s = Number(process.env.HEARTFELT_POLL_SECONDS);
-    return (Number.isFinite(s) && s >= 15 ? s : 60) * 1000;
-  }
-
   async run() {
     if (!this.heartfeltSyncService.isConfigured()) return;
-    if (Date.now() - this.lastPoll >= this.pollIntervalMs()) {
+    if (Date.now() - this.lastPoll >= pollIntervalMs()) {
       this.lastPoll = Date.now();
       await this.heartfeltSyncService.poll();
     }
