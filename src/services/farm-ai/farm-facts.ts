@@ -6,6 +6,7 @@
 import type { FarmAlert } from "@/entities/farm-alert.entity";
 import type { PrintJob } from "@/entities/print-job.entity";
 import type { OpenFarmAlert } from "@/services/farm/farm-alert.service";
+import type { FarmPattern } from "@/services/farm/farm-patterns";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import { type HeartfeltOrderDto, PRINTED_STAGES, stageLabel } from "@/services/heartfelt/heartfelt-sync.service";
 import type { NextPrintSuggestion } from "@/services/heartfelt/printer-suggestion";
@@ -20,7 +21,7 @@ export function when(at: Date | string | number) {
 const hours = (seconds: number) => Math.round(seconds / 360) / 10;
 
 /** A printer's message can name the file, and a file is often named after the figurine */
-function withoutFile(text: string | null | undefined, fileName: string | null | undefined): string | null {
+export function withoutFile(text: string | null | undefined, fileName: string | null | undefined): string | null {
   if (!text) return null;
   const name = fileName?.split("/").pop();
   if (!name) return text;
@@ -139,6 +140,20 @@ export function printHistoryFacts(jobs: EndedJob[]) {
     })),
     problemsNotListed: Math.max(0, problems.length - MAX_PROBLEMS) || undefined,
   };
+}
+
+/** What keeps happening, as FarmPatternService worked it out */
+export function patternFacts(patterns: FarmPattern[]) {
+  return patterns.map((p) => ({
+    what: p.title,
+    detail: p.detail,
+    times: p.times,
+    first: when(p.firstAt),
+    last: when(p.lastAt),
+    minutesLost: p.minutesLost,
+    trend: p.trend ?? "not known",
+    check: p.check,
+  }));
 }
 
 const MAX_ALERT_ROWS = 40;

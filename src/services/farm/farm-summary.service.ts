@@ -1,15 +1,19 @@
 import { Between, In, LessThan, type Repository } from "typeorm";
+import type { LoggerService } from "@/handlers/logger";
+import type { ILoggerFactory } from "@/handlers/logger-factory";
 import { FarmSummary } from "@/entities/farm-summary.entity";
 import { PrintJob } from "@/entities/print-job.entity";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { readyUnits } from "@/services/farm/farm-alerts";
-import { type SummaryFacts, summaryMessage, unitsWithoutFile } from "@/services/farm/farm-summary";
+import { FarmPatternService } from "@/services/farm/farm-pattern.service";
+import { type SummaryFacts, summaryMessage, tellsPatterns, unitsWithoutFile } from "@/services/farm/farm-summary";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 
 /** Farm fork: how the farm stands, in words: for the morning and evening summary and for a call to the owner. */
 export class FarmSummaryService {
+  private readonly logger: LoggerService;
   private readonly repository: Repository<FarmSummary>;
   private readonly jobRepository: Repository<PrintJob>;
   /** After a long stop, count no further back than this */
@@ -18,11 +22,14 @@ export class FarmSummaryService {
   staleMs = 3600_000;
 
   constructor(
+    loggerFactory: ILoggerFactory,
     typeormService: TypeormService,
     private readonly farmAlertService: FarmAlertService,
     private readonly heartfeltSyncService: HeartfeltSyncService,
     private readonly orderForecastService: OrderForecastService,
+    private readonly farmPatternService: FarmPatternService,
   ) {
+    this.logger = loggerFactory(FarmSummaryService.name);
     this.repository = typeormService.getDataSource().getRepository(FarmSummary);
     this.jobRepository = typeormService.getDataSource().getRepository(PrintJob);
   }
@@ -63,6 +70,17 @@ export class FarmSummaryService {
       noFile: unitsWithoutFile(orders),
       unsliced: readyUnits(orders, printers).filter((u) => u.printFile?.kind === "project").length,
       ordersStaleSince: stale ? lastSuccess : null,
+      patterns: tellsPatterns(kind, now) ? await this.patterns(now) : [],
     });
+  }
+
+  /** The summary goes out without them rather than not at all */
+  private async patterns(now: number) {
+    try {
+      return await this.farmPatternService.list(now);
+    } catch (e) {
+      this.logger.error(`Could not work out what keeps happening: ${(e as Error).message}`);
+      return [];
+    }
   }
 }
