@@ -162,6 +162,12 @@ describe("orders whose file must be ready soon", () => {
     ]);
   });
 
+  it("keeps to the same time as the clock moves on", () => {
+    const orders = [order("0001", "2026-01-06", [waiting("a", 10)])];
+    const later = now + 17 * 60_000;
+    expect(fileDeadlines(orders, [printer(1)], hours, later, new Set())[0].readyBy).toBe(at(5, 13, 30));
+  });
+
   it("stays quiet with more than a day left, for ready orders, and for orders already late", () => {
     const soon = order("0001", "2026-01-06", [waiting("a", 10)]);
     expect(due([order("0001", "2026-01-09", [waiting("a", 10)])], [printer(1)])).toEqual([]);

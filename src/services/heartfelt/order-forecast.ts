@@ -248,7 +248,8 @@ export function fileDeadlines(
       // No working printer can take it: a file does not help
       if (units.some((u) => !fits.get(u.ref)!.length)) return [];
       let readyBy = now;
-      for (let at = now; inTime(units, at, deadline); at += FILE_STEP_MS) {
+      // On the clock's half hours, so the time told does not creep along
+      for (let at = now; inTime(units, at, deadline); at = (Math.floor(at / FILE_STEP_MS) + 1) * FILE_STEP_MS) {
         if (at - now > FILE_LEAD_MS) return [];
         readyBy = at;
       }
