@@ -1,6 +1,7 @@
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { HeartfeltSyncService } from "./heartfelt-sync.service";
+import { OrderForecastService } from "./order-forecast.service";
 import { assignNextPrints, isLateToStart, type NextPrintCandidate } from "./printer-suggestion";
 
 /** Farm fork: which website unit to print next on each printer. The Live page and the AI both go by this. */
@@ -9,15 +10,17 @@ export class NextPrintService {
     private readonly liveStatusService: LiveStatusService,
     private readonly farmDispatchService: FarmDispatchService,
     private readonly heartfeltSyncService: HeartfeltSyncService,
+    private readonly orderForecastService: OrderForecastService,
   ) {}
 
   /** Keyed by printer id; only printers that can take a print and have one to suggest */
-  async nextPrints() {
-    const [live, farm, orders, palette] = await Promise.all([
+  async nextPrints(now = Date.now()) {
+    const [live, farm, orders, palette, hours] = await Promise.all([
       this.liveStatusService.listLive(),
       this.farmDispatchService.listStatus(),
       this.heartfeltSyncService.listOrders(false),
       this.heartfeltSyncService.palette(),
+      this.orderForecastService.attendedHours(),
     ]);
     const farmById = new Map(farm.map((f) => [f.printerId, f]));
     // Units already on a printer (including one that just finished and is not marked printed yet, and one on a printer
@@ -37,7 +40,6 @@ export class NextPrintService {
       if (begun) started.add(o.number);
     }
     // One unit still to print that is late makes the order late: its units print together
-    const now = Date.now();
     const late = new Set(
       orders
         .filter((o) =>
@@ -83,6 +85,8 @@ export class NextPrintService {
             filaments: u.filaments,
             colourCount: u.colourCount,
             orderStarted: started.has(o.number),
+            printSeconds: u.printSeconds,
+            printSecondsFrom: u.printSecondsFrom,
           })),
       );
     return assignNextPrints(
@@ -104,6 +108,7 @@ export class NextPrintService {
         })),
       candidates,
       palette,
+      { now, hours },
     );
   }
 }

@@ -86,6 +86,15 @@ describe("farm summary", () => {
     expect(await rows.count()).toBe(2);
   });
 
+  it("tells in the evening how the night goes, and not in the morning", async () => {
+    live = [printer(1, { remainingSeconds: 10.5 * 3600 })];
+    await task.run();
+    now = at(5, 20);
+    await task.run();
+    expect(announce.mock.calls[0][1].body).not.toContain("Tonight");
+    expect(announce.mock.calls[1][1].body).toBe("Tonight:\n• Printer 1: prints until 06:30");
+  });
+
   it("tries again until someone got it", async () => {
     announce.mockResolvedValue([{ channelId: 1, ok: false }]);
     await task.run();

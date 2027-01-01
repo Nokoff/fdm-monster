@@ -105,6 +105,10 @@ export function nextPrintFacts(
         mustBeSliced: s.needsSlicing || undefined,
         coloursLoaded: s.coloursChecked ? `${s.matchedColours} of ${s.neededColours}` : "not known",
         coloursToLoad: s.missing.map(spool),
+        expectedEnd: s.expectedEnd ? when(s.expectedEnd) : undefined,
+        endIsRoughEstimate: s.endEstimated || undefined,
+        // Until someone is there to start the next print
+        hoursStandingStillAfter: s.standsStillSeconds ? hours(s.standsStillSeconds) : undefined,
       },
     ];
   });

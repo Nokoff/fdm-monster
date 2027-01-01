@@ -6,6 +6,7 @@ import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.serv
 import { type AttendedHours, isWorking, type OrderRisk, riskLine } from "@/services/heartfelt/order-forecast";
 import { clock, type FarmAlertItem, notPrintingBecause } from "./farm-alerts";
 import type { LivePrinterDto } from "./live-status.service";
+import type { PrinterOutlook } from "./night-outlook";
 
 export type SummaryKind = "morning" | "evening";
 
@@ -50,11 +51,14 @@ export interface SummaryFacts {
   unsliced: number;
   /** Since when the website's orders have not come through; null when they do */
   ordersStaleSince: number | null;
+  /** In the evening: what each printer does tonight (night-outlook.ts) */
+  tonight?: PrinterOutlook[];
 }
 
 const MAX_NEEDS = 8;
 const MAX_RISKS = 5;
 const MAX_NEXT = 3;
+const MAX_TONIGHT = 6;
 
 const capped = (lines: string[], max: number) =>
   lines.length > max ? [...lines.slice(0, max), `And ${lines.length - max} more, on the Live page`] : lines;
@@ -62,7 +66,7 @@ const capped = (lines: string[], max: number) =>
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** One line per thing to do, most serious first; printers that need the same are on one line */
-function needsSomeone({ alerts, printers, waiting }: SummaryFacts): string[] {
+function needsSomeone({ alerts, printers, waiting }: SummaryFacts, told: Set<number>): string[] {
   const rank = { critical: 0, warning: 1, info: 2 };
   const groups = new Map<string, string[]>();
   const add = (what: string, name: string) => {
@@ -84,7 +88,8 @@ function needsSomeone({ alerts, printers, waiting }: SummaryFacts): string[] {
     const why = notPrintingBecause(p);
     // A cancelled print leaves a bed to clear without an alert
     if (why === "clear the bed") add("Clear the bed", p.name);
-    else if (why === "idle" && waiting) add("Start a print", p.name);
+    // Tonight's lines say what to start on it
+    else if (why === "idle" && waiting && !told.has(p.printerId)) add("Start a print", p.name);
   }
   return [...groups].map(([what, names]) => `${what}: ${names.join(", ")}`);
 }
@@ -114,15 +119,29 @@ function endedLine({ ended, since, now }: SummaryFacts): string | null {
 export function summaryMessage(f: SummaryFacts): { title: string; body: string } | null {
   const enabled = f.printers.filter((p) => p.enabled);
   const printing = enabled.filter((p) => p.online && p.state === "printing");
-  const needs = needsSomeone(f);
+  // That there is nothing to start is no news when nothing is waiting
+  const tonight = (f.tonight ?? []).some((t) => f.waiting || t.kind !== "nothing") ? f.tonight! : [];
+  const told = new Set(tonight.flatMap((t) => t.printerIds));
+  const needs = needsSomeone(f, told);
   // With no working printer the forecast says nothing about the orders
   const risks = enabled.some(isWorking) ? f.risks : [];
   const ended = endedLine(f);
+  const starts = new Set(tonight.filter((t) => t.kind === "start").flatMap((t) => t.printerIds));
+  // One thing to do, as "Start a print" is
+  const todos = needs.length + Number(enabled.some((p) => starts.has(p.printerId) && notPrintingBecause(p) === "idle"));
   const quiet = !printing.length && !needs.length && !risks.length && !ended;
   if (quiet && !f.waiting && !f.noFile && !f.unsliced && f.ordersStaleSince === null) return null;
 
   const sections: string[][] = [];
   if (needs.length) sections.push(["Needs you:", ...capped(needs, MAX_NEEDS).map((l) => `• ${l}`)]);
+  if (tonight.length)
+    sections.push([
+      "Tonight:",
+      ...capped(
+        tonight.map((t) => t.text),
+        MAX_TONIGHT,
+      ).map((l) => `• ${l}`),
+    ]);
   if (risks.length) {
     // Printers still switched off in the morning make orders look later than they are
     const away = enabled.filter((p) => !p.online).length;
@@ -133,7 +152,7 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
   const facts: string[] = [];
   if (ended) facts.push(ended);
   const next = printing
-    .filter((p) => p.remainingSeconds !== null)
+    .filter((p) => p.remainingSeconds !== null && !told.has(p.printerId))
     .sort((a, b) => a.remainingSeconds! - b.remainingSeconds!)
     .slice(0, MAX_NEXT)
     .map((p) => `${p.name} ${clock(f.now + p.remainingSeconds! * 1000, f.now)}`);
@@ -148,7 +167,7 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
   if (facts.length) sections.push(facts);
 
   const head = { morning: "☀️ Morning", evening: "🌙 Evening", now: "The farm now" }[f.kind];
-  const todo = needs.length ? `${count(needs.length, "thing")} to do` : "nothing to do";
+  const todo = todos ? `${count(todos, "thing")} to do` : "nothing to do";
   return {
     title: `${head}: ${printing.length} of ${enabled.length} printing, ${todo}`,
     body: sections.map((s) => s.join("\n")).join("\n\n"),

@@ -1,3 +1,4 @@
+import { type AttendedHours, nextAttended, TURNAROUND_SECONDS } from "./attended-hours";
 import {
   type SuggestionPrinter,
   type SuggestionUnit,
@@ -5,30 +6,10 @@ import {
   UNKNOWN_PRINT_SECONDS,
 } from "./printer-suggestion";
 
-/** Clearing the bed, swapping spools and starting the next print */
-export const TURNAROUND_SECONDS = 15 * 60;
+export { type AttendedHours, isAttended, nextAttended } from "./attended-hours";
+
 /** A unit no printer can take has no finish time: it is reported once its print would have to start within this long */
 export const NO_PRINTER_NOTICE_SECONDS = 48 * 3600;
-
-/** The hours of the day (server time) in which someone can clear a bed and start a print */
-export interface AttendedHours {
-  from: number;
-  to: number;
-}
-
-export function isAttended(at: number, hours: AttendedHours) {
-  const h = new Date(at).getHours();
-  return h >= hours.from && h < hours.to;
-}
-
-/** The first moment from `at` on when someone is there */
-export function nextAttended(at: number, hours: AttendedHours) {
-  if (isAttended(at, hours)) return at;
-  const d = new Date(at);
-  if (d.getHours() >= hours.to) d.setDate(d.getDate() + 1);
-  d.setHours(hours.from, 0, 0, 0);
-  return d.getTime();
-}
 
 export interface ForecastUnit extends SuggestionUnit {
   ref: string;
