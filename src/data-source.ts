@@ -56,6 +56,9 @@ import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-Add
 import { FarmAlert } from "@/entities/farm-alert.entity";
 import { FarmSummary } from "@/entities/farm-summary.entity";
 import { FarmTime } from "@/entities/farm-time.entity";
+import { PrinterAddressChange } from "@/entities/printer-address-change.entity";
+import { PrinterIdentity } from "@/entities/printer-identity.entity";
+import { AddPrinterAddress1796400000022 } from "@/migrations/1796400000022-AddPrinterAddress";
 import { AddFarmTime1796400000021 } from "@/migrations/1796400000021-AddFarmTime";
 import { FarmAiQuestion } from "@/entities/farm-ai-question.entity";
 import { AddFarmAiQuestions1796400000019 } from "@/migrations/1796400000019-AddFarmAiQuestions";
@@ -105,6 +108,8 @@ export const AppDataSource = new DataSource({
     FarmAlert,
     FarmSummary,
     FarmTime,
+    PrinterAddressChange,
+    PrinterIdentity,
     FarmAiQuestion,
     FarmCall,
   ],
@@ -149,6 +154,7 @@ export const AppDataSource = new DataSource({
     AddFarmAiQuestions1796400000019,
     AddFarmCalls1796400000020,
     AddFarmTime1796400000021,
+    AddPrinterAddress1796400000022,
   ],
   subscribers: [],
 });

@@ -11,6 +11,8 @@ import { type SummaryFacts, summaryMessage, tellsPatterns, unitsWithoutFile } fr
 import { nightOutlook, sentNext } from "@/services/farm/night-outlook";
 import { roundLine } from "@/services/farm/best-round";
 import { FarmRoundService } from "@/services/farm/farm-round.service";
+import { PrinterAddressService } from "@/services/farm/printer-address.service";
+import { swapsLine } from "@/services/heartfelt/day-plan";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
@@ -34,6 +36,7 @@ export class FarmSummaryService {
     private readonly farmPatternService: FarmPatternService,
     private readonly nextPrintService: NextPrintService,
     private readonly farmRoundService: FarmRoundService,
+    private readonly printerAddressService: PrinterAddressService,
   ) {
     this.logger = loggerFactory(FarmSummaryService.name);
     this.repository = typeormService.getDataSource().getRepository(FarmSummary);
@@ -81,6 +84,8 @@ export class FarmSummaryService {
       ordersStaleSince: stale ? lastSuccess : null,
       patterns: tellsPatterns(kind, now) ? await this.patterns(now) : [],
       round: kind === "morning" ? await this.round(now) : null,
+      swaps: kind === "morning" ? await this.swaps(now) : null,
+      moved: await this.printerAddressService.changesSince(since),
       tonight:
         kind === "evening"
           ? nightOutlook(printers, { ...next, ...sentNext(orders, printers, hours, now) }, hours, now)
@@ -94,6 +99,15 @@ export class FarmSummaryService {
       return round && roundLine(round, now);
     } catch (e) {
       this.logger.error(`Could not work out the best time for a round: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  private async swaps(now: number) {
+    try {
+      return swapsLine(await this.nextPrintService.dayPlan(now));
+    } catch (e) {
+      this.logger.error(`Could not work out today's spool swaps: ${(e as Error).message}`);
       return null;
     }
   }

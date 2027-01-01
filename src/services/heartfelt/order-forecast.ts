@@ -67,7 +67,7 @@ export function shipDay(shipBy: string | null) {
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
 }
 
-interface Placed {
+export interface Placed {
   printerId: number;
   start: number;
   end: number;
@@ -267,6 +267,14 @@ export function fileDeadlines(
     })
     .sort((a, b) => a.readyBy.localeCompare(b.readyBy) || a.orderNumber.localeCompare(b.orderNumber));
 }
+
+/** Where and when each ready unit prints at the current pace (forecastRisks). Unit ref -> its print. */
+export const plannedPrints = (
+  orders: ForecastOrder[],
+  printers: SuggestionPrinter[],
+  hours: AttendedHours,
+  now: number,
+): Map<string, Placed> => planner(orders, printers, hours, now).play((_, u) => u.ready);
 
 function reasonText(cause: RiskCause, unit: ForecastUnit) {
   switch (cause) {

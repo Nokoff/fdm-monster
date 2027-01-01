@@ -128,6 +128,51 @@ describe("the farm's week, rounds and files due", () => {
     ]);
   });
 
+  it("sends the plan for a failed print once it has settled, and again when the reprint fails", async () => {
+    live = [printer(1)];
+    const unit = {
+      ref: "ORD-0001-1",
+      printStatus: "failed" as string,
+      stage: "printing",
+      fileState: "ready",
+      jobStatus: null,
+      removed: false,
+      sentToPrinterId: null,
+      filaments: [],
+    };
+    const sync = resolve<HeartfeltSyncService>(DITokens.heartfeltSyncService);
+    vi.spyOn(sync, "isConfigured").mockReturnValue(true);
+    vi.spyOn(sync, "listOrders").mockImplementation(
+      async () => [{ id: "hc_0001", number: "0001", status: "paid", shipBy: "2026-01-08", units: [unit] }] as never,
+    );
+    vi.spyOn(resolve<NextPrintService>(DITokens.nextPrintService), "nextPrints").mockResolvedValue({
+      1: { ref: unit.ref, expectedStart: new Date(at(6, 15)).toISOString(), expectedEnd: null },
+    } as never);
+    // It goes by the real clock
+    vi.spyOn(resolve<OrderForecastService>(DITokens.orderForecastService), "forecast").mockResolvedValue({
+      at: "",
+      workingPrinters: 1,
+      orders: [],
+      filesDue: [],
+      reprints: [],
+    });
+    const sent = () => announce.mock.calls.filter(([e]) => e === "orders.reprint");
+    await minutes(1, alertTask);
+    expect(sent()).toEqual([]);
+    await minutes(5, alertTask);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0][1]).toMatchObject({
+      title: "🔁 ORD-0001-1 failed: print it again",
+      body: "Next on P1, start about 15:00. Order #0001 still makes its ship-by date, Thu 8 Jan",
+    });
+
+    unit.printStatus = "printing";
+    await minutes(20, alertTask);
+    unit.printStatus = "failed";
+    await minutes(5, alertTask);
+    expect(sent()).toHaveLength(2);
+  });
+
   it("tells once per order that its file must be ready soon, when that lasts", async () => {
     live = [printer(1)];
     const due = {
@@ -145,6 +190,7 @@ describe("the farm's week, rounds and files due", () => {
       workingPrinters: 1,
       orders: [],
       filesDue,
+      reprints: [],
     }));
     const sent = () => announce.mock.calls.filter(([e]) => e === "orders.file_due");
     await minutes(9, alertTask);

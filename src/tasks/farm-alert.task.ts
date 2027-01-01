@@ -12,12 +12,13 @@ import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { isAttended } from "@/services/heartfelt/order-forecast";
 import { NotificationService } from "@/services/notifications/notification.service";
-import { NotificationEvent } from "@/services/notifications/notification.constants";
+import { type FarmEventKey, NotificationEvent } from "@/services/notifications/notification.constants";
 
 /**
  * Farm fork: keeps the alerts and their history going without a Live page open, and sends one message when too few
  * printers print while work waits, and one for each failure that shows nowhere else (a stalled print, a website link
- * that stopped). Orders whose files must be ready soon get one message each. Failed and paused prints, printers lost mid-print and late orders have their own messages, so the
+ * that stopped). Orders whose files must be ready soon and failed
+ * prints get one message each. Failed and paused prints, printers lost mid-print and late orders have their own messages, so the
  * other alerts send nothing here. Quiet outside the hours someone is there: a farm that stood still overnight is
  * reported in the morning. Only a stalled print is reported at any hour, as a paused one is.
  */
@@ -30,7 +31,9 @@ export class FarmAlertTask implements TaskService {
   retryMs = 60_000;
   private retryAt = 0;
   private silentRetryAt = 0;
-  private filesRetryAt = 0;
+  private readonly onceRetryAt = new Map<string, number>();
+  /** A failed print's printer needs a moment to say what it does next */
+  reprintHoldMs = 2 * 60_000;
   /** A printer that drops out for a while moves every date: a file has to be due this long to count */
   fileHoldMs = 10 * 60_000;
   /** The clock, replaceable in tests */
@@ -55,6 +58,7 @@ export class FarmAlertTask implements TaskService {
     await this.reportSilentFailures(now, attended);
     if (attended) {
       await this.reportFilesDue(now);
+      await this.reportReprints(now);
       await this.reportLowUse(printers, now);
     }
     // Last: counting hours must not hold up a message
@@ -62,34 +66,62 @@ export class FarmAlertTask implements TaskService {
   }
 
   /** Once per order and ship-by date */
-  private async reportFilesDue(now: number) {
-    if (now < this.filesRetryAt) return;
-    const alerts = this.farmAlertService.filesDue();
-    if (!alerts.length) return;
+  private reportFilesDue(now: number) {
+    return this.reportOnce(NotificationEvent.FilesDue, this.farmAlertService.filesDue(), now, {
+      holdMs: this.fileHoldMs,
+      againAfterMs: Infinity,
+      emoji: "📄",
+      many: (n) => `${n} orders need their print files soon`,
+      tags: ["page_facing_up"],
+    });
+  }
+
+  /** Once per failed print, when the plan for the reprint has settled */
+  private reportReprints(now: number) {
+    return this.reportOnce(NotificationEvent.Reprint, this.farmAlertService.reprints(), now, {
+      holdMs: this.reprintHoldMs,
+      // The same unit can fail again, after its reprint started. Sooner than this it is the same failure
+      againAfterMs: this.reprintHoldMs * 5,
+      emoji: "🔁",
+      many: (n) => `${n} prints failed: print them again`,
+      tags: ["repeat"],
+    });
+  }
+
+  /** One message for all alerts nobody was told about yet, once they have lasted */
+  private async reportOnce(
+    event: FarmEventKey,
+    alerts: OpenFarmAlert[],
+    now: number,
+    how: { holdMs: number; againAfterMs: number; emoji: string; many: (n: number) => string; tags: string[] },
+  ) {
+    if (!alerts.length || now < (this.onceRetryAt.get(event) ?? 0)) return;
     const keys = alerts.map((a) => a.id);
     const rows = await this.repository.findBy({
       key: In(keys),
       endedAt: IsNull(),
       notifiedAt: IsNull(),
-      startedAt: LessThanOrEqual(new Date(now - this.fileHoldMs)),
+      startedAt: LessThanOrEqual(new Date(now - how.holdMs)),
     });
     if (!rows.length) return;
-    const told = await this.repository.findBy({ key: In(keys), notifiedAt: MoreThan(new Date(0)) });
+    const toldSince = new Date(Math.max(0, now - how.againAfterMs));
+    const told = await this.repository.findBy({ key: In(keys), notifiedAt: MoreThan(toldSince) });
     const due = alerts.filter((a) => rows.some((r) => r.key === a.id) && !told.some((r) => r.key === a.id));
     if (!due.length) return;
-    const results = await this.notificationService.announce(NotificationEvent.FilesDue, {
-      title: due.length === 1 ? `📄 ${due[0].title}` : `📄 ${due.length} orders need their print files soon`,
-      body: due.map((a) => (due.length === 1 ? a.detail : `#${a.orderNumber}: ${a.detail}`)).join("\n"),
-      tags: ["page_facing_up"],
+    const [one] = due;
+    const results = await this.notificationService.announce(event, {
+      title: `${how.emoji} ${due.length === 1 ? one.title : how.many(due.length)}`,
+      body: due.length === 1 ? one.detail! : due.map((a) => `${a.title}. ${a.detail}`).join("\n"),
+      tags: how.tags,
     });
     if (!results.some((r) => r.ok)) {
-      this.filesRetryAt = now + this.retryMs;
+      this.onceRetryAt.set(event, now + this.retryMs);
       return;
     }
     for (const row of rows) {
       if (due.some((a) => a.id === row.key)) await this.repository.update(row.id, { notifiedAt: new Date(now) });
     }
-    this.logger.log(`Reported ${due.length} order(s) that need their files soon`);
+    this.logger.log(`Sent ${event} about ${due.length} alert(s)`);
   }
 
   private async reportSilentFailures(now: number, attended: boolean) {

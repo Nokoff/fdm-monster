@@ -65,7 +65,7 @@ describe("orders at risk", () => {
       vi.spyOn(
         app.container.resolve<OrderForecastService>(DITokens.orderForecastService),
         "forecast",
-      ).mockImplementation(async () => ({ at: "", workingPrinters, orders, filesDue: [] }));
+      ).mockImplementation(async () => ({ at: "", workingPrinters, orders, filesDue: [], reprints: [] }));
       vi.spyOn(app.container.resolve<NotificationService>(DITokens.notificationService), "announce").mockImplementation(
         announce,
       );

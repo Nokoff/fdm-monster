@@ -23,6 +23,7 @@ import {
   patternFacts,
   printerFacts,
   printHistoryFacts,
+  dayFacts,
   weekFacts,
   when,
 } from "./farm-facts";
@@ -277,6 +278,13 @@ export class FarmAiService {
           ]);
           return JSON.stringify(nextPrintFacts(next, printers));
         },
+      }),
+      betaZodTool({
+        name: "day_plan",
+        description:
+          "The prints the server expects each printer to do one after the other until the end of the working hours, and the spools to change before each. Use it for what today looks like, or which spools to get ready.",
+        inputSchema: z.object({}),
+        run: async () => JSON.stringify(dayFacts(await this.nextPrintService.dayPlan())),
       }),
       betaZodTool({
         name: "print_history",

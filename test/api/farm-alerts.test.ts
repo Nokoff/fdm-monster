@@ -52,6 +52,8 @@ describe("farm alerts", () => {
       resolve(DITokens.powerLossResumeService),
       resolve(DITokens.heartfeltStatusService),
       resolve(DITokens.orderForecastService),
+      resolve(DITokens.nextPrintService),
+      resolve(DITokens.databaseBackupService),
     );
     service.now = () => now;
     (task as any).farmAlertService = service;

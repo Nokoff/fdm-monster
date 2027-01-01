@@ -61,6 +61,10 @@ export interface SummaryFacts {
   patterns?: FarmPattern[];
   /** In the morning: the best time for one visit today (best-round.ts) */
   round?: string | null;
+  /** In the morning: the spools to change today (day-plan.ts) */
+  swaps?: string | null;
+  /** Printers that were found at a new address and followed there since the last summary */
+  moved?: { printerName: string; toHost: string }[];
   /** In the evening: what each printer does tonight (night-outlook.ts) */
   tonight?: PrinterOutlook[];
 }
@@ -175,6 +179,9 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
     .map((p) => `${p.name} ${clock(f.now + p.remainingSeconds! * 1000, f.now)}`);
   if (next.length) facts.push(`Next done: ${next.join(", ")}`);
   if (f.round) facts.push(f.round);
+  if (f.swaps) facts.push(f.swaps);
+  if (f.moved?.length)
+    facts.push(`New address, changed in the app: ${f.moved.map((m) => `${m.printerName} ${m.toHost}`).join(", ")}`);
   const work = [
     f.waiting && `${f.waiting} ready to start${f.unsliced ? ` (${f.unsliced} to slice first)` : ""}`,
     f.noFile && `${f.noFile} without a print file on the farm`,

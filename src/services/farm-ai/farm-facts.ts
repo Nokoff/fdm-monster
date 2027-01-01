@@ -9,6 +9,7 @@ import type { OpenFarmAlert } from "@/services/farm/farm-alert.service";
 import type { FarmPattern } from "@/services/farm/farm-patterns";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import type { WeekFigures } from "@/services/farm/weekly-report";
+import type { DayPlan } from "@/services/heartfelt/day-plan";
 import { type HeartfeltOrderDto, PRINTED_STAGES, stageLabel } from "@/services/heartfelt/heartfelt-sync.service";
 import type { NextPrintSuggestion } from "@/services/heartfelt/printer-suggestion";
 
@@ -114,6 +115,26 @@ export function nextPrintFacts(
       },
     ];
   });
+}
+
+/** What each printer prints today and the spools to change, as NextPrintService worked it out */
+export function dayFacts(plan: DayPlan) {
+  const spool = (f: { paletteName: string | null; color: string }) => f.paletteName ?? f.color;
+  return {
+    printsStartingBefore: when(plan.until),
+    printers: plan.printers.map((d) => ({
+      printer: d.name,
+      prints: d.prints.map((p) => ({
+        unit: p.ref,
+        start: when(p.startsAt),
+        end: when(p.endsAt),
+        timeIsRoughEstimate: p.estimated || undefined,
+        spoolSwaps: p.coloursKnown
+          ? p.swaps.map((s) => `${s.slot}: ${s.out ? `${spool(s.out)} out, ` : ""}load ${spool(s.load)}`)
+          : "not known",
+      })),
+    })),
+  };
 }
 
 const MAX_PROBLEMS = 25;

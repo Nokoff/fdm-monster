@@ -16,8 +16,12 @@ import {
   utilisation,
   waitingUnits,
 } from "./farm-alerts";
-import { fileDueAlert, isFileDueId, spoolAlerts } from "./planned-alerts";
+import { NextPrintService } from "@/services/heartfelt/next-print.service";
+import { DatabaseBackupService } from "./database-backup.service";
+import { failedUnits, fileDueAlert, isFileDueId, isReprintId, reprintAlerts, spoolAlerts } from "./planned-alerts";
 import {
+  backupFailedAlert,
+  isBackupId,
   type FailingFile,
   failingFiles,
   FILES_FAILED_ID,
@@ -112,6 +116,8 @@ export class FarmAlertService {
     private readonly powerLossResumeService: PowerLossResumeService,
     private readonly heartfeltStatusService: HeartfeltStatusService,
     private readonly orderForecastService: OrderForecastService,
+    private readonly nextPrintService: NextPrintService,
+    private readonly databaseBackupService: DatabaseBackupService,
   ) {
     this.repository = typeormService.getDataSource().getRepository(FarmAlert);
   }
@@ -157,13 +163,18 @@ export class FarmAlertService {
   /** The silent failures among the alerts, as last seen: these have no other message */
   silentFailures(): OpenFarmAlert[] {
     return [...this.current]
-      .filter((id) => isStalledId(id) || isWebsiteId(id))
+      .filter((id) => isStalledId(id) || isWebsiteId(id) || isBackupId(id))
       .map((id) => this.withSince(this.tracked.get(id)!.alert));
   }
 
   /** Orders whose files must be ready soon, as last seen */
   filesDue(): OpenFarmAlert[] {
     return [...this.current].filter(isFileDueId).map((id) => this.withSince(this.tracked.get(id)!.alert));
+  }
+
+  /** Failed prints that have to be printed again, as last seen */
+  reprints(): OpenFarmAlert[] {
+    return [...this.current].filter(isReprintId).map((id) => this.withSince(this.tracked.get(id)!.alert));
   }
 
   /** The printers whose print stands still although they say they print */
@@ -220,6 +231,8 @@ export class FarmAlertService {
     const alerts = printers.flatMap((p) => this.alertsOf(p, now));
     if (this.lowUse) alerts.push(this.lowUse);
     alerts.push(...this.website.map((w) => w.alert), ...this.planned.filter((a) => a.printerId === null));
+    const backup = this.databaseBackupService.failing();
+    if (backup) alerts.push(backupFailedAlert(backup.since, now));
     this.current = new Set(alerts.map((a) => a.id));
     for (const alert of alerts) {
       const known = this.tracked.get(alert.id);
@@ -320,7 +333,9 @@ export class FarmAlertService {
     ]);
     // With the whole farm off nothing can be said about dates
     const files = forecast.workingPrinters ? forecast.filesDue.map((d) => fileDueAlert(d, now)) : [];
-    this.planned = [...files, ...spoolAlerts(printers, orders, palette)];
+    const next = failedUnits(orders).length ? await this.nextPrintService.nextPrints(now) : {};
+    const reprints = reprintAlerts(orders, next, forecast, printers, now);
+    this.planned = [...files, ...reprints, ...spoolAlerts(printers, orders, palette)];
     this.plannedAt = now;
   }
 

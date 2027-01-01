@@ -1,11 +1,16 @@
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
-import { HeartfeltSyncService } from "./heartfelt-sync.service";
+import { type HeartfeltOrderDto, HeartfeltSyncService } from "./heartfelt-sync.service";
 import { OrderForecastService } from "./order-forecast.service";
+import { type DayPlan, planDay } from "./day-plan";
 import { assignNextPrints, isLateToStart, type NextPrintCandidate } from "./printer-suggestion";
 
 /** Farm fork: which website unit to print next on each printer. The Live page and the AI both go by this. */
 export class NextPrintService {
+  /** Several screens ask for the day plan */
+  cacheMs = 30_000;
+  private cached: { at: number; plan: Promise<DayPlan> } | null = null;
+
   constructor(
     private readonly liveStatusService: LiveStatusService,
     private readonly farmDispatchService: FarmDispatchService,
@@ -15,6 +20,29 @@ export class NextPrintService {
 
   /** Keyed by printer id; only printers that can take a print and have one to suggest */
   async nextPrints(now = Date.now()) {
+    const { printers, candidates, sent, palette, hours } = await this.load(now);
+    return assignNextPrints(
+      printers.filter((p) => !sent.has(p.printerId)),
+      candidates,
+      palette,
+      { now, hours },
+    );
+  }
+
+  /** What each printer prints today, one after the other, with the spools to change */
+  async dayPlan(now = Date.now()): Promise<DayPlan> {
+    if (!this.cached || Math.abs(now - this.cached.at) >= this.cacheMs) {
+      const plan = this.load(now).then((l) => planDay(l.printers, l.candidates, l.sent, l.palette, l.hours, now));
+      const entry = { at: now, plan };
+      this.cached = entry;
+      plan.catch(() => {
+        if (this.cached === entry) this.cached = null;
+      });
+    }
+    return this.cached.plan;
+  }
+
+  private async load(now: number) {
     const [live, farm, orders, palette, hours] = await Promise.all([
       this.liveStatusService.listLive(),
       this.farmDispatchService.listStatus(),
@@ -27,10 +55,7 @@ export class NextPrintService {
     // that dropped offline: it may well be printing on)
     const onPrinter = new Set(live.flatMap((p) => (p.order ?? p.lastPrint?.order)?.units.map((u) => u.ref) ?? []));
     // Units the operator sent to a printer from the slicer go to that printer, and that printer needs no suggestion
-    const sentTo = new Set<number>();
-    for (const o of orders) {
-      for (const u of o.units) if (u.sentToPrinterId && !u.removed) sentTo.add(u.sentToPrinterId);
-    }
+    const sent = new Map<number, NextPrintCandidate[]>();
     // Orders with a unit printed, queued or on a printer: their other units come first
     const started = new Set(live.flatMap((p) => (p.order ? [p.order.orderNumber] : [])));
     for (const o of orders) {
@@ -53,6 +78,35 @@ export class NextPrintService {
         )
         .map((o) => o.number),
     );
+    const toCandidate = (o: HeartfeltOrderDto, u: HeartfeltOrderDto["units"][number]): NextPrintCandidate => ({
+      ref: u.ref,
+      orderNumber: o.number,
+      customerName: o.customerName,
+      itemName: u.itemName,
+      shortName: u.shortName,
+      engraving: u.engraving,
+      shipBy: o.shipBy,
+      express: o.priority === "express",
+      lateToStart: late.has(o.number),
+      operationsUrl: u.operationsUrl,
+      needsSlicing: u.printFile?.kind === "project",
+      unsliced: u.printFile?.kind === "project",
+      printerModel: u.printerModel,
+      filaments: u.filaments,
+      colourCount: u.colourCount,
+      orderStarted: started.has(o.number),
+      printSeconds: u.printSeconds,
+      printSecondsFrom: u.printSecondsFrom,
+    });
+    for (const o of orders) {
+      for (const u of o.units) {
+        if (!u.sentToPrinterId || u.removed) continue;
+        const queue = sent.get(u.sentToPrinterId) ?? [];
+        sent.set(u.sentToPrinterId, queue);
+        // On the printer already: its time left counts, not the whole print
+        if (!onPrinter.has(u.ref)) queue.push(toCandidate(o, u));
+      }
+    }
     const candidates: NextPrintCandidate[] = orders
       .filter((o) => o.status === "paid")
       .flatMap((o) =>
@@ -68,47 +122,22 @@ export class NextPrintService {
               !onPrinter.has(u.ref) &&
               !u.sentToPrinterId,
           )
-          .map((u) => ({
-            ref: u.ref,
-            orderNumber: o.number,
-            customerName: o.customerName,
-            itemName: u.itemName,
-            shortName: u.shortName,
-            engraving: u.engraving,
-            shipBy: o.shipBy,
-            express: o.priority === "express",
-            lateToStart: late.has(o.number),
-            operationsUrl: u.operationsUrl,
-            needsSlicing: u.printFile?.kind === "project",
-            unsliced: u.printFile?.kind === "project",
-            printerModel: u.printerModel,
-            filaments: u.filaments,
-            colourCount: u.colourCount,
-            orderStarted: started.has(o.number),
-            printSeconds: u.printSeconds,
-            printSecondsFrom: u.printSecondsFrom,
-          })),
+          .map((u) => toCandidate(o, u)),
       );
-    return assignNextPrints(
-      live
-        .filter((p) => !sentTo.has(p.printerId))
-        .map((p) => ({
-          printerId: p.printerId,
-          name: p.name,
-          enabled: p.enabled,
-          online: p.online,
-          state: p.state,
-          remainingSeconds: p.remainingSeconds,
-          printerModel: farmById.get(p.printerId)?.printerModel ?? null,
-          bedClear: farmById.get(p.printerId)?.bedClear ?? false,
-          minColours: farmById.get(p.printerId)?.minColours ?? null,
-          maxColours: farmById.get(p.printerId)?.maxColours ?? null,
-          loaded: p.filaments,
-          currentOrder: p.order?.orderNumber ?? null,
-        })),
-      candidates,
-      palette,
-      { now, hours },
-    );
+    const printers = live.map((p) => ({
+      printerId: p.printerId,
+      name: p.name,
+      enabled: p.enabled,
+      online: p.online,
+      state: p.state,
+      remainingSeconds: p.remainingSeconds,
+      printerModel: farmById.get(p.printerId)?.printerModel ?? null,
+      bedClear: farmById.get(p.printerId)?.bedClear ?? false,
+      minColours: farmById.get(p.printerId)?.minColours ?? null,
+      maxColours: farmById.get(p.printerId)?.maxColours ?? null,
+      loaded: p.filaments,
+      currentOrder: p.order?.orderNumber ?? null,
+    }));
+    return { printers, candidates, sent, palette, hours };
   }
 }

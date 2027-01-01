@@ -40,6 +40,8 @@ export class ServerTasks {
     registerTask(DITokens.farmAlertTask, TaskPresets.PERIODIC, 15 * 1000, false),
     // Farm fork: send the morning and evening summary, checked every minute
     registerTask(DITokens.farmSummaryTask, TaskPresets.PERIODIC, 60 * 1000, false),
+    // Farm fork: copy the database every night and follow printers that changed address, checked every minute
+    registerTask(DITokens.farmCareTask, TaskPresets.PERIODIC, 60 * 1000, false),
     // Farm fork: when switched on, restart and resume printers after a power cut, every 2 seconds
     registerTask(DITokens.powerLossResumeTask, TaskPresets.PERIODIC, 2000, false),
     // Farm fork: when switched on, resume prints paused by false tangle alerts on chosen toolheads, every 2 seconds

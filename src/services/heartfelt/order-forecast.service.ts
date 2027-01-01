@@ -12,6 +12,7 @@ import {
   forecastRisks,
   isWorking,
   type OrderRisk,
+  plannedPrints,
 } from "./order-forecast";
 import { UNKNOWN_PRINT_SECONDS } from "./printer-suggestion";
 
@@ -22,6 +23,8 @@ export interface OrderForecast {
   orders: OrderRisk[];
   /** Orders that will only make it when their files or approvals come soon */
   filesDue: FileDeadline[];
+  /** Failed units that are ready to print again: where and when that is, behind more urgent prints */
+  reprints: { ref: string; printerId: number; startsAt: string; endsAt: string }[];
 }
 
 /** Farm fork: which website orders will miss their ship-by date at the current pace, from the farm's live state. */
@@ -144,12 +147,20 @@ export class OrderForecastService {
         }),
     }));
     const risks = forecastRisks(toForecast, printers, hours, now);
+    const failed = orders.flatMap((o) => o.units.filter((u) => u.printStatus === "failed").map((u) => u.ref));
+    const planned = failed.length ? plannedPrints(toForecast, printers, hours, now) : new Map<string, never>();
     const late = new Set(risks.map((r) => r.orderId));
     return {
       at: new Date(now).toISOString(),
       workingPrinters: printers.filter(isWorking).length,
       orders: risks,
       filesDue: fileDeadlines(toForecast, printers, hours, now, late),
+      reprints: failed.flatMap((ref) => {
+        const print = planned.get(ref);
+        if (!print) return [];
+        const [startsAt, endsAt] = [print.start, print.end].map((t) => new Date(t).toISOString());
+        return [{ ref, printerId: print.printerId, startsAt, endsAt }];
+      }),
     };
   }
 }

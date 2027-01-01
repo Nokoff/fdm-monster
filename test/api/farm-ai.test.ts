@@ -63,6 +63,7 @@ describe("farm AI", () => {
     expect(first.tools.map((t: any) => t.name)).toEqual([
       "list_open_orders",
       "suggest_next_prints",
+      "day_plan",
       "print_history",
       "alert_history",
       "recurring_problems",

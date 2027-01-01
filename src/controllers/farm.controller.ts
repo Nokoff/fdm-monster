@@ -14,6 +14,8 @@ import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { WeeklyReportService } from "@/services/farm/weekly-report.service";
 import { FarmRoundService } from "@/services/farm/farm-round.service";
+import { DatabaseBackupService } from "@/services/farm/database-backup.service";
+import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
 import { DefectDetectionService } from "@/services/farm/defect-detection.service";
@@ -96,6 +98,8 @@ export class FarmController {
     private readonly farmPatternService: FarmPatternService,
     private readonly weeklyReportService: WeeklyReportService,
     private readonly farmRoundService: FarmRoundService,
+    private readonly nextPrintService: NextPrintService,
+    private readonly databaseBackupService: DatabaseBackupService,
   ) {}
 
   private readonly unloader = new FilamentUnloader();
@@ -162,6 +166,23 @@ export class FarmController {
   @route("/live/round")
   async liveRound(_req: Request, res: Response) {
     res.send({ round: await this.farmRoundService.best() });
+  }
+
+  /** What each printer prints today, one after the other, and the spools to change before each print. Staff only. */
+  @GET()
+  @route("/live/day")
+  async liveDay(_req: Request, res: Response) {
+    res.send(await this.nextPrintService.dayPlan());
+  }
+
+  /** The nightly copies of the database, newest first */
+  @GET()
+  @route("/backups")
+  @before([authorizeRoles([ROLES.ADMIN])])
+  async backups(_req: Request, res: Response) {
+    const { folder, keep } = this.databaseBackupService;
+    const failure = this.databaseBackupService.failing();
+    res.send({ folder, keep, backups: await this.databaseBackupService.list(), error: failure?.error ?? null });
   }
 
   @GET()

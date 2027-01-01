@@ -135,6 +135,18 @@ const websiteAlert = (id: string, title: string, detail: string, action: string)
   url: null,
 });
 
+const BACKUP_FAILED_ID = "farm:backup-failed";
+export const isBackupId = (id: string) => id === BACKUP_FAILED_ID;
+
+/** Without the error's text: it names folders on the server */
+export const backupFailedAlert = (since: number, now: number) =>
+  websiteAlert(
+    BACKUP_FAILED_ID,
+    "The nightly database copy failed",
+    `Since ${clock(since, now)}`,
+    "Check the free space on the server's disk. The reason is in the server's log. It tries again every half hour",
+  );
+
 /**
  * Since when no orders came through, once that is too long; null while they do. A farm that never got any counts from
  * the server's start. `pollMs`: how often the farm asks, which can be set longer than the usual limit.

@@ -197,6 +197,7 @@ export function expectedRun(
 const BUSY = ["printing", "paused"];
 /** States whose Live card shows a next print. Any other printer must not take a unit it would hide. */
 const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
+export const takesNextPrint = (state: string) => TAKES_NEXT_PRINT.includes(state);
 
 /**
  * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Express orders go first, as
@@ -206,6 +207,9 @@ const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
  * count only as far as another unit of the same urgency would do better on that printer: with nothing better to print,
  * a short print still beats none. They never hold back a unit whose order could miss its ship-by day by waiting. Equal
  * scores go to the earliest ship-by date, then to a printer already on that order.
+ * With dates known, a started order whose unit needs a spool swap does not go before others while its date allows it to
+ * wait: units with the colours that are loaded print after each other. The swaps of a pick leave the spools that other
+ * waiting units need.
  * A printer is left out when no unit it can print is left. Keyed by printer id.
  */
 export function assignNextPrints(
@@ -215,7 +219,7 @@ export function assignNextPrints(
   /** Without it, nights are left out */
   clock: { now: number; hours: AttendedHours } | null = null,
 ): Record<number, NextPrintSuggestion> {
-  const takers = printers.filter((p) => p.online && TAKES_NEXT_PRINT.includes(p.state));
+  const takers = printers.filter((p) => p.online && takesNextPrint(p.state));
   const byId = new Map(takers.map((p) => [p.printerId, p]));
   // A unit passed over waits for the print that goes first: a day, or longer behind a very long one
   const setback = Math.max(DAY_SECONDS, ...candidates.map((c) => c.printSeconds ?? 0)) + TURNAROUND_SECONDS;
@@ -250,13 +254,17 @@ export function assignNextPrints(
   const choices = new Map<number, number>();
   for (const { fit } of pairs) choices.set(fit.printerId, (choices.get(fit.printerId) ?? 0) + 1);
   const started = new Set(candidates.filter((c) => c.orderStarted).map((c) => c.orderNumber));
-  const urgency = ({ unit, fit }: (typeof pairs)[number]) =>
-    [fit.printerId, !!unit.express, !!unit.lateToStart, started.has(unit.orderNumber)].join();
+  /** Finishing a started order is worth it, but not a spool swap that can wait */
+  const first = (x: (typeof pairs)[number]) =>
+    started.has(x.unit.orderNumber) && !(x.canWait && x.fit.missing.length > 0);
+  const urgency = (x: (typeof pairs)[number]) =>
+    [x.fit.printerId, !!x.unit.express, !!x.unit.lateToStart, first(x)].join();
   const rank = (a: (typeof pairs)[number], b: (typeof pairs)[number]) =>
     Number(!!b.unit.express) - Number(!!a.unit.express) ||
     Number(!!b.unit.lateToStart) - Number(!!a.unit.lateToStart) ||
-    Number(started.has(b.unit.orderNumber)) - Number(started.has(a.unit.orderNumber)) ||
+    Number(first(b)) - Number(first(a)) ||
     a.score - b.score ||
+    Number(started.has(b.unit.orderNumber)) - Number(started.has(a.unit.orderNumber)) ||
     (a.unit.shipBy ?? "9999").localeCompare(b.unit.shipBy ?? "9999") ||
     a.unit.orderNumber.localeCompare(b.unit.orderNumber) ||
     Number(b.sameOrder) - Number(a.sameOrder) ||
@@ -277,6 +285,12 @@ export function assignNextPrints(
     const { unit, fit } = best;
     taken.add(unit.ref);
     started.add(unit.orderNumber);
+    const printer = byId.get(fit.printerId)!;
+    const waiting = pairs.filter((x) => x.fit.printerId === fit.printerId && !taken.has(x.unit.ref));
+    /** How many of the units that wait for this printer use the spool */
+    const wantedBy = (l: SpoolLeft) =>
+      waiting.filter((x) => x.fit.coloursChecked && x.unit.filaments.some((f) => spoolDistance(f, l, palette) !== null))
+        .length;
     result[fit.printerId] = {
       ref: unit.ref,
       orderNumber: unit.orderNumber,
@@ -293,11 +307,11 @@ export function assignNextPrints(
       neededColours: fit.neededColours,
       colours: fit.colours,
       missing: fit.missing,
-      slots: fit.slots,
+      slots: fit.coloursChecked ? planSlots(printer.loaded, fit.modelColours, palette, wantedBy) : [],
       modelColours: fit.modelColours,
       coloursChecked: fit.coloursChecked,
       shortages: fit.shortages,
-      ...expectedRun(byId.get(fit.printerId)!, fit.freeInSeconds, unit, clock),
+      ...expectedRun(printer, fit.freeInSeconds, unit, clock),
     };
   }
 }
@@ -472,12 +486,14 @@ function spoolDistance(
 /**
  * Farm fork: which of the printer's slots keep their spool, and where each missing colour goes. Every colour the print
  * uses that is loaded keeps its closest spool. Missing colours go into empty slots first, then into slots holding a
- * spool the print does not use, in slot order, so the fewest spools come out.
+ * spool the print does not use, so the fewest spools come out: the one that the fewest waiting prints want first, then in
+ * slot order.
  */
 export function planSlots(
   slots: SuggestionPrinter["loaded"],
   needed: { color: string | null; type: string | null }[],
   palette: { name: string; hex: string }[] = [],
+  wantedBy: (spool: SpoolLeft) => number = () => 0,
 ): SlotPlan[] {
   const plan: SlotPlan[] = slots.map((l) => ({
     label: l.label,
@@ -508,10 +524,11 @@ export function planSlots(
     best.action = "keep";
     best.want ??= want(f, palette);
   }
-  const open = [
-    ...plan.filter((s) => s.action === "free" && !s.loaded),
-    ...plan.filter((s) => s.action === "free" && s.loaded),
-  ];
+  const inUse = plan
+    .map((s, i) => ({ s, wanted: s.action === "free" && s.loaded ? wantedBy(slots[i]) : 0 }))
+    .filter(({ s }) => s.action === "free" && s.loaded)
+    .sort((a, b) => a.wanted - b.wanted);
+  const open = [...plan.filter((s) => s.action === "free" && !s.loaded), ...inUse.map(({ s }) => s)];
   for (const f of unplaced) {
     const s = open.shift();
     if (!s) break;
