@@ -59,6 +59,8 @@ export interface SummaryFacts {
   ordersStaleSince: number | null;
   /** What keeps happening, costliest first, when this summary tells it. No reason to send a summary by itself. */
   patterns?: FarmPattern[];
+  /** In the morning: the best time for one visit today (best-round.ts) */
+  round?: string | null;
   /** In the evening: what each printer does tonight (night-outlook.ts) */
   tonight?: PrinterOutlook[];
 }
@@ -172,6 +174,7 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
     .slice(0, MAX_NEXT)
     .map((p) => `${p.name} ${clock(f.now + p.remainingSeconds! * 1000, f.now)}`);
   if (next.length) facts.push(`Next done: ${next.join(", ")}`);
+  if (f.round) facts.push(f.round);
   const work = [
     f.waiting && `${f.waiting} ready to start${f.unsliced ? ` (${f.unsliced} to slice first)` : ""}`,
     f.noFile && `${f.noFile} without a print file on the farm`,

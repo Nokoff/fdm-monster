@@ -4,7 +4,15 @@ import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { HeartfeltSyncService, PRINTED_STAGES, stageLabel } from "./heartfelt-sync.service";
-import { type AttendedHours, type ForecastOrder, forecastRisks, isWorking, type OrderRisk } from "./order-forecast";
+import {
+  type AttendedHours,
+  type FileDeadline,
+  fileDeadlines,
+  type ForecastOrder,
+  forecastRisks,
+  isWorking,
+  type OrderRisk,
+} from "./order-forecast";
 import { UNKNOWN_PRINT_SECONDS } from "./printer-suggestion";
 
 export interface OrderForecast {
@@ -12,6 +20,8 @@ export interface OrderForecast {
   /** Printers that are printing or can take a print; with none, the forecast says little about the orders */
   workingPrinters: number;
   orders: OrderRisk[];
+  /** Orders that will only make it when their files or approvals come soon */
+  filesDue: FileDeadline[];
 }
 
 /** Farm fork: which website orders will miss their ship-by date at the current pace, from the farm's live state. */
@@ -133,10 +143,13 @@ export class OrderForecastService {
           };
         }),
     }));
+    const risks = forecastRisks(toForecast, printers, hours, now);
+    const late = new Set(risks.map((r) => r.orderId));
     return {
       at: new Date(now).toISOString(),
       workingPrinters: printers.filter(isWorking).length,
-      orders: forecastRisks(toForecast, printers, hours, now),
+      orders: risks,
+      filesDue: fileDeadlines(toForecast, printers, hours, now, late),
     };
   }
 }

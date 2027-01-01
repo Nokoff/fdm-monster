@@ -12,6 +12,8 @@ import { OrderForecastService } from "@/services/heartfelt/order-forecast.servic
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
+import { WeeklyReportService } from "@/services/farm/weekly-report.service";
+import { FarmRoundService } from "@/services/farm/farm-round.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
 import { DefectDetectionService } from "@/services/farm/defect-detection.service";
@@ -92,6 +94,8 @@ export class FarmController {
     private readonly printerCache: PrinterCache,
     private readonly orderForecastService: OrderForecastService,
     private readonly farmPatternService: FarmPatternService,
+    private readonly weeklyReportService: WeeklyReportService,
+    private readonly farmRoundService: FarmRoundService,
   ) {}
 
   private readonly unloader = new FilamentUnloader();
@@ -143,6 +147,21 @@ export class FarmController {
   @route("/live/patterns")
   async livePatterns(_req: Request, res: Response) {
     res.send({ patterns: await this.farmPatternService.list() });
+  }
+
+  /** This week so far and last week: orders in time, prints, and what the printers' time went to. Staff only. */
+  @GET()
+  @route("/live/week")
+  async liveWeek(_req: Request, res: Response) {
+    const [current, last] = await this.weeklyReportService.weeks(0);
+    res.send({ current, last });
+  }
+
+  /** The best time today for one visit to the printers; null when a visit would not free two */
+  @GET()
+  @route("/live/round")
+  async liveRound(_req: Request, res: Response) {
+    res.send({ round: await this.farmRoundService.best() });
   }
 
   @GET()

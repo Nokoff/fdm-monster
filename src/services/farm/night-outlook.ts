@@ -12,6 +12,7 @@ import {
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
 import { isWorking } from "@/services/heartfelt/order-forecast";
 import { type ExpectedRun, expectedRun } from "@/services/heartfelt/printer-suggestion";
+import type { SpoolShortage } from "@/services/heartfelt/spool-check";
 import { clock } from "./farm-alerts";
 import type { LivePrinterDto } from "./live-status.service";
 
@@ -21,7 +22,7 @@ export type OutlookPrinter = Pick<
 >;
 
 /** The unit a printer takes next: one sent to it from the slicer, else its Print next */
-export type OutlookNext = ExpectedRun & { ref: string; needsSlicing: boolean };
+export type OutlookNext = ExpectedRun & { ref: string; needsSlicing: boolean; shortages?: SpoolShortage[] };
 
 export interface PrinterOutlook {
   printerIds: number[];
@@ -64,7 +65,9 @@ export function nightOutlook(
       else nothing.push(p);
       continue;
     }
-    const start = `${n.needsSlicing ? "slice and start" : "start"} ${n.ref}`;
+    const spools = (n.shortages ?? []).map((s) => s.paletteName ?? s.color).join(" and ");
+    const check = spools ? ` (check the spool first: ${spools} may run out)` : "";
+    const start = `${n.needsSlicing ? "slice and start" : "start"} ${n.ref}${check}`;
     if (!canStart) {
       // Free now, minutes before closing: its times are worked out from the morning
       add("start", `${start} before ${time(closing, closing)}`);

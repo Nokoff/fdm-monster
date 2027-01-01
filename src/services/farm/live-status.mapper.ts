@@ -28,6 +28,8 @@ export interface LiveFilamentSlot {
   inNozzle: boolean;
   /** 0-100 when the printer reports it (Bambu AMS with RFID spools) */
   remainingPercent: number | null;
+  /** The same in grams, when the printer also says how much a full spool holds */
+  remainingGrams?: number;
 }
 
 export interface LiveJob {
@@ -304,6 +306,8 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
     for (const tray of unit.tray ?? []) {
       const trayId = Number(tray.id);
       const loaded = !!tray.tray_type;
+      const remain = loaded && typeof tray.remain === "number" && tray.remain >= 0 ? tray.remain : null;
+      const full = Number(tray.tray_weight);
       filaments.push({
         label: `AMS ${unitId + 1}·${trayId + 1}`,
         color: loaded ? normalizeColor(tray.tray_color) : null,
@@ -312,7 +316,8 @@ export function mapBambuState(p: Record<string, any> | null | undefined): LiveJo
         loaded,
         active: active && trayNow === unitId * 4 + trayId,
         inNozzle: loaded && trayNow === unitId * 4 + trayId,
-        remainingPercent: loaded && typeof tray.remain === "number" && tray.remain >= 0 ? tray.remain : null,
+        remainingPercent: remain,
+        ...(remain !== null && full > 0 ? { remainingGrams: Math.round((remain / 100) * full) } : {}),
       });
     }
   }

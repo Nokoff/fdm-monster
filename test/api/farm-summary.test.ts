@@ -55,7 +55,8 @@ describe("farm summary", () => {
     vi.spyOn(resolve<NotificationService>(DITokens.notificationService), "announce").mockImplementation(announce);
     vi.spyOn(resolve<NotificationService>(DITokens.notificationService), "isWanted").mockImplementation(isWanted);
     vi.spyOn(resolve<FarmAiService>(DITokens.farmAiService), "advice").mockImplementation(advice);
-    isWanted.mockReset().mockResolvedValue(true);
+    // The weekly report and the best round have tests of their own (farm-week.test.ts)
+    isWanted.mockReset().mockImplementation(async (event) => event !== "farm.weekly" && event !== "farm.round");
     advice.mockReset().mockResolvedValue(null);
   });
   afterEach(() => vi.restoreAllMocks());

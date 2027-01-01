@@ -1,4 +1,5 @@
 import {
+  fileDeadlines,
   type ForecastOrder,
   type ForecastUnit,
   forecastRisks,
@@ -137,5 +138,49 @@ describe("orders at risk", () => {
     expect(riskLine(r)).toMatch(
       /^#0001 \(express\): ship by Tue,? 6 Jan, printed about Tue,? 6 Jan,? 01:15 \(too late even if started now\)$/,
     );
+  });
+});
+
+describe("orders whose file must be ready soon", () => {
+  const waiting = (ref: string, printHours: number, over: Partial<ForecastUnit> = {}) =>
+    unit(ref, printHours, { ready: false, stageLabel: "Awaiting approval", ...over });
+  const due = (orders: ForecastOrder[], printers: SuggestionPrinter[], late: string[] = []) =>
+    fileDeadlines(orders, printers, hours, now, new Set(late)).map((d) => [d.orderNumber, d.readyBy]);
+
+  it("says until when a file can come", () => {
+    // 10 h before midnight at the start of Tuesday 6 January; it must end before then, so the last half hour that works is 13:30
+    const orders = [order("0001", "2026-01-06", [waiting("a", 10)])];
+    expect(fileDeadlines(orders, [printer(1)], hours, now, new Set())).toEqual([
+      {
+        orderId: "hc_0001",
+        orderNumber: "0001",
+        express: false,
+        shipBy: "2026-01-06",
+        readyBy: at(5, 13, 30),
+        units: [{ ref: "a", stageLabel: "Awaiting approval" }],
+      },
+    ]);
+  });
+
+  it("stays quiet with more than a day left, for ready orders, and for orders already late", () => {
+    const soon = order("0001", "2026-01-06", [waiting("a", 10)]);
+    expect(due([order("0001", "2026-01-09", [waiting("a", 10)])], [printer(1)])).toEqual([]);
+    expect(due([order("0001", "2026-01-06", [unit("a", 10)])], [printer(1)])).toEqual([]);
+    expect(due([soon], [printer(1)], ["hc_0001"])).toEqual([]);
+    expect(due([order("0001", null, [waiting("a", 10)])], [printer(1)])).toEqual([]);
+    expect(due([order("0001", "2026-01-06", [waiting("a", 10, { printerModel: "P1S" })])], [printer(1)])).toEqual([]);
+  });
+
+  it("knows a file that comes late finds the printer busy with another print", () => {
+    // The other order is less urgent, so it starts only once this one's file did not come
+    const other = order("0002", "2026-02-01", [unit("b", 12)]);
+    const orders = [order("0001", "2026-01-06", [waiting("a", 5)]), other];
+    expect(due(orders, [printer(1)])).toEqual([["0001", at(5, 8)]]);
+    expect(due(orders, [printer(1), printer(2)])).toEqual([["0001", at(5, 18, 30)]]);
+  });
+
+  it("counts an order's units one after the other on a single printer", () => {
+    const orders = [order("0001", "2026-01-06", [waiting("a", 4), waiting("b", 4)])];
+    expect(due(orders, [printer(1)])).toEqual([["0001", at(5, 15, 30)]]);
   });
 });

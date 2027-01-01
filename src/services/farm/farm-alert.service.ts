@@ -3,6 +3,7 @@ import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlert } from "@/entities/farm-alert.entity";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
 import { HeartfeltSyncService, pollIntervalMs } from "@/services/heartfelt/heartfelt-sync.service";
+import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { PrintQueueService } from "@/services/print-queue.service";
 import { LiveStatusService, type LivePrinterDto } from "./live-status.service";
 import { PowerLossResumeService } from "./power-loss-resume.service";
@@ -15,6 +16,7 @@ import {
   utilisation,
   waitingUnits,
 } from "./farm-alerts";
+import { fileDueAlert, isFileDueId, spoolAlerts } from "./planned-alerts";
 import {
   type FailingFile,
   failingFiles,
@@ -82,6 +84,11 @@ export class FarmAlertService {
   private readonly stalls = new Map<number, StallClock>();
   /** What is wrong with the website link, each with since when */
   private website: { alert: FarmAlertItem; since: number }[] = [];
+  /** What will go wrong unless someone acts first */
+  private planned: FarmAlertItem[] = [];
+  private plannedAt = 0;
+  /** Dates and spools change slowly, and working them out takes a while */
+  plannedEveryMs = 60_000;
   /** Just started: whether the website link works is not known yet */
   private websiteStarting = false;
   /** Null until they have been looked at */
@@ -104,6 +111,7 @@ export class FarmAlertService {
     private readonly printQueueService: PrintQueueService,
     private readonly powerLossResumeService: PowerLossResumeService,
     private readonly heartfeltStatusService: HeartfeltStatusService,
+    private readonly orderForecastService: OrderForecastService,
   ) {
     this.repository = typeormService.getDataSource().getRepository(FarmAlert);
   }
@@ -139,6 +147,8 @@ export class FarmAlertService {
     await this.load();
     await this.checkLowUse(printers);
     await this.checkWebsite();
+    // The other alerts go on without it; the last answer stands. OrderRiskTask logs a forecast that fails.
+    await this.checkPlanned(printers).catch(() => undefined);
     await this.observe(printers);
     await this.save();
     return printers;
@@ -149,6 +159,16 @@ export class FarmAlertService {
     return [...this.current]
       .filter((id) => isStalledId(id) || isWebsiteId(id))
       .map((id) => this.withSince(this.tracked.get(id)!.alert));
+  }
+
+  /** Orders whose files must be ready soon, as last seen */
+  filesDue(): OpenFarmAlert[] {
+    return [...this.current].filter(isFileDueId).map((id) => this.withSince(this.tracked.get(id)!.alert));
+  }
+
+  /** The printers whose print stands still although they say they print */
+  stalledPrinters(): Set<number> {
+    return new Set([...this.current].filter(isStalledId).map((id) => this.tracked.get(id)!.alert.printerId!));
   }
 
   /** Units ready to print plus jobs in the farm's queue */
@@ -162,7 +182,8 @@ export class FarmAlertService {
 
   private alertsOf(p: LivePrinterDto, now: number): FarmAlertItem[] {
     const stalled = stalledAlert(p, this.stalls.get(p.printerId), now);
-    return stalled ? [stalled, ...alertsFor(p, now)] : alertsFor(p, now);
+    const planned = p.enabled && p.online ? this.planned.filter((a) => a.printerId === p.printerId) : [];
+    return [...(stalled ? [stalled] : []), ...alertsFor(p, now), ...planned];
   }
 
   private withSince(alert: FarmAlertItem): OpenFarmAlert {
@@ -198,7 +219,7 @@ export class FarmAlertService {
     this.watchStalls(printers, now);
     const alerts = printers.flatMap((p) => this.alertsOf(p, now));
     if (this.lowUse) alerts.push(this.lowUse);
-    alerts.push(...this.website.map((w) => w.alert));
+    alerts.push(...this.website.map((w) => w.alert), ...this.planned.filter((a) => a.printerId === null));
     this.current = new Set(alerts.map((a) => a.id));
     for (const alert of alerts) {
       const known = this.tracked.get(alert.id);
@@ -283,6 +304,24 @@ export class FarmAlertService {
       found.push({ alert: filesFailedAlert(failed), since: Math.min(...failed.map((f) => f.since)) });
     }
     return found;
+  }
+
+  private async checkPlanned(printers: LivePrinterDto[]) {
+    const now = this.now();
+    if (!this.heartfeltSyncService.isConfigured()) {
+      this.planned = [];
+      return;
+    }
+    if (Math.abs(now - this.plannedAt) < this.plannedEveryMs) return;
+    const [forecast, orders, palette] = await Promise.all([
+      this.orderForecastService.forecast(),
+      this.heartfeltSyncService.listOrders(false),
+      this.heartfeltSyncService.palette(),
+    ]);
+    // With the whole farm off nothing can be said about dates
+    const files = forecast.workingPrinters ? forecast.filesDue.map((d) => fileDueAlert(d, now)) : [];
+    this.planned = [...files, ...spoolAlerts(printers, orders, palette)];
+    this.plannedAt = now;
   }
 
   private async checkLowUse(printers: LivePrinterDto[]) {

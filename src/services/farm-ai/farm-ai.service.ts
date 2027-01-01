@@ -11,6 +11,7 @@ import { PrintJob } from "@/entities/print-job.entity";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
+import { WeeklyReportService } from "@/services/farm/weekly-report.service";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
@@ -22,6 +23,7 @@ import {
   patternFacts,
   printerFacts,
   printHistoryFacts,
+  weekFacts,
   when,
 } from "./farm-facts";
 
@@ -91,6 +93,7 @@ export class FarmAiService {
     private readonly orderForecastService: OrderForecastService,
     private readonly nextPrintService: NextPrintService,
     private readonly farmPatternService: FarmPatternService,
+    private readonly weeklyReportService: WeeklyReportService,
   ) {
     this.logger = loggerFactory(FarmAiService.name);
     const source = typeormService.getDataSource();
@@ -306,6 +309,16 @@ export class FarmAiService {
           "What keeps going wrong, worked out by the server over the last 14 days and compared with the 14 before: the same fault on a printer or toolhead, a printer or product that fails clearly more than the rest, printers that keep going offline. Costliest first, each with something to check, which is a suggestion and not a diagnosis. For an offline printer, minutesLost is the time out of reach: it may have kept printing. An empty list means nothing stands out. Use it first when asked what keeps happening, what to fix or maintain, or which printer or product is unreliable.",
         inputSchema: z.object({}),
         run: async () => JSON.stringify(patternFacts(await this.farmPatternService.list())),
+      }),
+      betaZodTool({
+        name: "week_figures",
+        description:
+          "This week so far and last week: prints finished and failed, orders printed before their ship-by day, and the hours the printers printed or lost, by cause and printer. Use it for how the farm is doing, or what costs the most printer time.",
+        inputSchema: z.object({}),
+        run: async () => {
+          const [current, last] = await this.weeklyReportService.weeks(0);
+          return JSON.stringify({ thisWeek: weekFacts(current), lastWeek: weekFacts(last) });
+        },
       }),
     ];
   }

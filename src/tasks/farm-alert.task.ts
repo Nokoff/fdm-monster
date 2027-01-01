@@ -1,10 +1,11 @@
-import { IsNull, MoreThan, type Repository } from "typeorm";
+import { In, IsNull, LessThanOrEqual, MoreThan, type Repository } from "typeorm";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { LoggerService } from "@/handlers/logger";
 import { FarmAlert } from "@/entities/farm-alert.entity";
 import type { TaskService } from "@/services/interfaces/task.interfaces";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlertService, type OpenFarmAlert } from "@/services/farm/farm-alert.service";
+import { FarmTimeService } from "@/services/farm/farm-time.service";
 import { LOW_USE_ID, notPrintingBecause } from "@/services/farm/farm-alerts";
 import { isStalledId } from "@/services/farm/silent-failures";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
@@ -16,7 +17,7 @@ import { NotificationEvent } from "@/services/notifications/notification.constan
 /**
  * Farm fork: keeps the alerts and their history going without a Live page open, and sends one message when too few
  * printers print while work waits, and one for each failure that shows nowhere else (a stalled print, a website link
- * that stopped). Failed and paused prints, printers lost mid-print and late orders have their own messages, so the
+ * that stopped). Orders whose files must be ready soon get one message each. Failed and paused prints, printers lost mid-print and late orders have their own messages, so the
  * other alerts send nothing here. Quiet outside the hours someone is there: a farm that stood still overnight is
  * reported in the morning. Only a stalled print is reported at any hour, as a paused one is.
  */
@@ -29,6 +30,9 @@ export class FarmAlertTask implements TaskService {
   retryMs = 60_000;
   private retryAt = 0;
   private silentRetryAt = 0;
+  private filesRetryAt = 0;
+  /** A printer that drops out for a while moves every date: a file has to be due this long to count */
+  fileHoldMs = 10 * 60_000;
   /** The clock, replaceable in tests */
   now = () => Date.now();
 
@@ -38,6 +42,7 @@ export class FarmAlertTask implements TaskService {
     private readonly farmAlertService: FarmAlertService,
     private readonly orderForecastService: OrderForecastService,
     private readonly notificationService: NotificationService,
+    private readonly farmTimeService: FarmTimeService,
   ) {
     this.logger = loggerFactory(FarmAlertTask.name);
     this.repository = typeormService.getDataSource().getRepository(FarmAlert);
@@ -48,7 +53,43 @@ export class FarmAlertTask implements TaskService {
     const now = this.now();
     const attended = isAttended(now, await this.orderForecastService.attendedHours());
     await this.reportSilentFailures(now, attended);
-    if (attended) await this.reportLowUse(printers, now);
+    if (attended) {
+      await this.reportFilesDue(now);
+      await this.reportLowUse(printers, now);
+    }
+    // Last: counting hours must not hold up a message
+    await this.farmTimeService.record(printers, this.farmAlertService.stalledPrinters(), now);
+  }
+
+  /** Once per order and ship-by date */
+  private async reportFilesDue(now: number) {
+    if (now < this.filesRetryAt) return;
+    const alerts = this.farmAlertService.filesDue();
+    if (!alerts.length) return;
+    const keys = alerts.map((a) => a.id);
+    const rows = await this.repository.findBy({
+      key: In(keys),
+      endedAt: IsNull(),
+      notifiedAt: IsNull(),
+      startedAt: LessThanOrEqual(new Date(now - this.fileHoldMs)),
+    });
+    if (!rows.length) return;
+    const told = await this.repository.findBy({ key: In(keys), notifiedAt: MoreThan(new Date(0)) });
+    const due = alerts.filter((a) => rows.some((r) => r.key === a.id) && !told.some((r) => r.key === a.id));
+    if (!due.length) return;
+    const results = await this.notificationService.announce(NotificationEvent.FilesDue, {
+      title: due.length === 1 ? `📄 ${due[0].title}` : `📄 ${due.length} orders need their print files soon`,
+      body: due.map((a) => (due.length === 1 ? a.detail : `#${a.orderNumber}: ${a.detail}`)).join("\n"),
+      tags: ["page_facing_up"],
+    });
+    if (!results.some((r) => r.ok)) {
+      this.filesRetryAt = now + this.retryMs;
+      return;
+    }
+    for (const row of rows) {
+      if (due.some((a) => a.id === row.key)) await this.repository.update(row.id, { notifiedAt: new Date(now) });
+    }
+    this.logger.log(`Reported ${due.length} order(s) that need their files soon`);
   }
 
   private async reportSilentFailures(now: number, attended: boolean) {

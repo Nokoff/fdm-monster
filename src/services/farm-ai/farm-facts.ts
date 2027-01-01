@@ -8,6 +8,7 @@ import type { PrintJob } from "@/entities/print-job.entity";
 import type { OpenFarmAlert } from "@/services/farm/farm-alert.service";
 import type { FarmPattern } from "@/services/farm/farm-patterns";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
+import type { WeekFigures } from "@/services/farm/weekly-report";
 import { type HeartfeltOrderDto, PRINTED_STAGES, stageLabel } from "@/services/heartfelt/heartfelt-sync.service";
 import type { NextPrintSuggestion } from "@/services/heartfelt/printer-suggestion";
 
@@ -143,6 +144,31 @@ export function printHistoryFacts(jobs: EndedJob[]) {
       reason: withoutFile(j.statusReason, j.fileName),
     })),
     problemsNotListed: Math.max(0, problems.length - MAX_PROBLEMS) || undefined,
+  };
+}
+
+/** A week's figures, hours instead of seconds */
+export function weekFacts(w: WeekFigures) {
+  return {
+    from: when(w.from),
+    to: when(w.to),
+    prints: w.prints,
+    ordersDue: w.orders.due,
+    printedBeforeShipBy: w.orders.inTime,
+    ordersNotInTime: w.orders.late,
+    time: w.time
+      ? {
+          countedSince: w.time.since ?? undefined,
+          printingHours: hours(w.time.printingSeconds),
+          printingPercent: w.time.printingPercent,
+          idleAtNightHours: hours(w.time.nightSeconds),
+          lost: w.time.lost.map((l) => ({
+            why: l.label,
+            hours: hours(l.seconds),
+            perPrinter: l.printers.map((p) => `${p.name} ${hours(p.seconds)} h`),
+          })),
+        }
+      : "not counted",
   };
 }
 

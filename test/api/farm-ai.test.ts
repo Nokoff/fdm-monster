@@ -66,6 +66,7 @@ describe("farm AI", () => {
       "print_history",
       "alert_history",
       "recurring_problems",
+      "week_figures",
     ]);
     const result = sent(1).messages.at(-1).content[0];
     expect(result).toMatchObject({ type: "tool_result", tool_use_id: "t1" });

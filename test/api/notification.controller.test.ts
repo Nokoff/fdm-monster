@@ -73,10 +73,13 @@ describe(NotificationController.name, () => {
       "print.paused",
       "printer.offline",
       "orders.at_risk",
+      "orders.file_due",
       "farm.low_use",
       "farm.silent_failure",
       "farm.morning",
       "farm.evening",
+      "farm.weekly",
+      "farm.round",
     ]);
   });
 
@@ -149,10 +152,13 @@ describe(NotificationController.name, () => {
       "print.paused",
       "printer.offline",
       "orders.at_risk",
+      "orders.file_due",
       "farm.low_use",
       "farm.silent_failure",
       "farm.morning",
       "farm.evening",
+      "farm.weekly",
+      "farm.round",
     ]);
 
     const updated = await request

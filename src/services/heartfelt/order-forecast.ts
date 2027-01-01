@@ -62,24 +62,19 @@ export const isWorking = (p: Pick<SuggestionPrinter, "enabled" | "online" | "sta
   p.enabled && p.online && WORKING.includes(p.state);
 
 /** Midnight (server time) at the start of the ship-by day: prints must be done by then, as for "late to start" */
-function shipDay(shipBy: string | null) {
+export function shipDay(shipBy: string | null) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(shipBy ?? "");
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
 }
 
-/**
- * Farm fork: the orders whose figurines will not all be printed before their ship-by day at the current pace, earliest
- * ship-by first. Plays the queue forward in Up next's order (express, ship-by date, paid first): every unit goes to the
- * printer that would finish it first, among those that can take its model and colours, and a print only starts while
- * someone is there. Units that are not ready do not hold up other orders, because nobody knows when they will come; for
- * their own order they count as if they were ready now, so an order is only reported when even that is too late.
- */
-export function forecastRisks(
-  orders: ForecastOrder[],
-  printers: SuggestionPrinter[],
-  hours: AttendedHours,
-  now: number,
-): OrderRisk[] {
+interface Placed {
+  printerId: number;
+  start: number;
+  end: number;
+}
+
+/** Plays the queue forward. What it says is described at forecastRisks. */
+function planner(orders: ForecastOrder[], printers: SuggestionPrinter[], hours: AttendedHours, now: number) {
   const working = printers.filter(isWorking);
   const queued = orders
     .flatMap((order) => order.units.filter((u) => !u.printing).map((unit) => ({ order, unit })))
@@ -98,31 +93,50 @@ export function forecastRisks(
       return [unit.ref, (sent.length ? sent : able).map((s) => s.printerId)];
     }),
   );
-  const earliestStart = nextAttended(now, hours);
 
-  /** Unit ref -> when it is printed; units no printer can take are left out */
+  const freeFrom = new Map(
+    working.map((p) => {
+      const busy = p.state === "printing" || p.state === "paused";
+      return [p.printerId, now + (busy ? (p.remainingSeconds ?? UNKNOWN_PRINT_SECONDS) : 0) * 1000];
+    }),
+  );
+
+  /** Unit ref -> where and when it is printed; units no printer can take are left out */
   const play = (include: (order: ForecastOrder, unit: ForecastUnit) => boolean) => {
-    const freeAt = new Map(
-      working.map((p) => {
-        const busy = p.state === "printing" || p.state === "paused";
-        return [p.printerId, now + (busy ? (p.remainingSeconds ?? UNKNOWN_PRINT_SECONDS) : 0) * 1000];
-      }),
-    );
-    const ends = new Map<string, number>();
+    const freeAt = new Map(freeFrom);
+    const placed = new Map<string, Placed>();
     for (const { order, unit } of queued) {
       if (!include(order, unit)) continue;
-      let best: { id: number; end: number } | null = null;
-      for (const id of fits.get(unit.ref)!) {
-        const start = nextAttended(freeAt.get(id)! + TURNAROUND_SECONDS * 1000, hours);
+      let best: Placed | null = null;
+      for (const printerId of fits.get(unit.ref)!) {
+        const start = nextAttended(freeAt.get(printerId)! + TURNAROUND_SECONDS * 1000, hours);
         const end = start + unit.printSeconds * 1000;
-        if (!best || end < best.end) best = { id, end };
+        if (!best || end < best.end) best = { printerId, start, end };
       }
       if (!best) continue;
-      freeAt.set(best.id, best.end);
-      ends.set(unit.ref, best.end);
+      freeAt.set(best.printerId, best.end);
+      placed.set(unit.ref, best);
     }
-    return ends;
+    return placed;
   };
+  return { queued, fits, freeFrom, play };
+}
+
+/**
+ * Farm fork: the orders whose figurines will not all be printed before their ship-by day at the current pace, earliest
+ * ship-by first. Plays the queue forward in Up next's order (express, ship-by date, paid first): every unit goes to the
+ * printer that would finish it first, among those that can take its model and colours, and a print only starts while
+ * someone is there. Units that are not ready do not hold up other orders, because nobody knows when they will come; for
+ * their own order they count as if they were ready now, so an order is only reported when even that is too late.
+ */
+export function forecastRisks(
+  orders: ForecastOrder[],
+  printers: SuggestionPrinter[],
+  hours: AttendedHours,
+  now: number,
+): OrderRisk[] {
+  const { play } = planner(orders, printers, hours, now);
+  const earliestStart = nextAttended(now, hours);
   const readyOnly = play((_, u) => u.ready);
 
   const risks: OrderRisk[] = [];
@@ -133,7 +147,7 @@ export function forecastRisks(
 
     let worst: { unit: ForecastUnit; end: number | null } | null = null;
     for (const unit of order.units) {
-      const end = unit.printing ? unit.printing.endsAt : (ends.get(unit.ref) ?? null);
+      const end = unit.printing ? unit.printing.endsAt : (ends.get(unit.ref)?.end ?? null);
       if (end === null) {
         // On a printer that does not say when it ends: nothing to go by
         if (unit.printing) continue;
@@ -169,6 +183,88 @@ export function forecastRisks(
     });
   }
   return risks.sort((a, b) => a.shipBy.localeCompare(b.shipBy) || a.orderNumber.localeCompare(b.orderNumber));
+}
+
+/** An order with files or approvals outstanding, and until when they can come for it to be printed in time */
+export interface FileDeadline {
+  orderId: string;
+  orderNumber: string;
+  express: boolean;
+  shipBy: string;
+  /** ISO */
+  readyBy: string;
+  /** The units that are not ready, and where each is in the workflow */
+  units: { ref: string; stageLabel: string }[];
+}
+
+/** Told this long ahead: whoever makes the file has a working day for it */
+export const FILE_LEAD_MS = 24 * 3600_000;
+const FILE_STEP_MS = 30 * 60_000;
+
+/**
+ * Farm fork: the orders that still make their ship-by date, but not when their files or approvals take another day.
+ * For each half hour ahead it asks whether the order's units would be printed in time if they became ready then: each
+ * waits for the print its printer has by that time, and for the more urgent ones in the queue. Orders in `late` are
+ * left out: they will not make it anyway, and are reported as such.
+ */
+export function fileDeadlines(
+  orders: ForecastOrder[],
+  printers: SuggestionPrinter[],
+  hours: AttendedHours,
+  now: number,
+  late: Set<string>,
+): FileDeadline[] {
+  const { queued, fits, freeFrom, play } = planner(orders, printers, hours, now);
+  const rank = new Map(queued.map(({ unit }, i) => [unit.ref, i]));
+  const schedule = [...play((_, u) => u.ready)]
+    .map(([ref, placed]) => ({ ...placed, rank: rank.get(ref)! }))
+    .sort((a, b) => a.start - b.start);
+
+  const inTime = (units: ForecastUnit[], readyAt: number, deadline: number) => {
+    const taken = new Map<number, number>();
+    return units.every((unit) => {
+      let best: { printerId: number; end: number } | null = null;
+      for (const printerId of fits.get(unit.ref)!) {
+        let free = Math.max(freeFrom.get(printerId)!, taken.get(printerId) ?? 0);
+        for (const s of schedule) {
+          if (s.printerId !== printerId) continue;
+          if (s.start < readyAt || s.rank < rank.get(unit.ref)!) free = Math.max(free, s.end);
+        }
+        const start = nextAttended(Math.max(free + TURNAROUND_SECONDS * 1000, readyAt), hours);
+        const end = start + unit.printSeconds * 1000;
+        if (!best || end < best.end) best = { printerId, end };
+      }
+      if (!best) return false;
+      taken.set(best.printerId, best.end);
+      return best.end < deadline;
+    });
+  };
+
+  return orders
+    .flatMap((order): FileDeadline[] => {
+      const deadline = shipDay(order.shipBy);
+      const units = order.units.filter((u) => !u.ready && !u.printing);
+      if (deadline === null || !units.length || late.has(order.orderId)) return [];
+      // No working printer can take it: a file does not help
+      if (units.some((u) => !fits.get(u.ref)!.length)) return [];
+      let readyBy = now;
+      for (let at = now; inTime(units, at, deadline); at += FILE_STEP_MS) {
+        if (at - now > FILE_LEAD_MS) return [];
+        readyBy = at;
+      }
+      const { orderId, orderNumber, express, shipBy } = order;
+      return [
+        {
+          orderId,
+          orderNumber,
+          express,
+          shipBy: shipBy!,
+          readyBy: new Date(readyBy).toISOString(),
+          units: units.map((u) => ({ ref: u.ref, stageLabel: u.stageLabel })),
+        },
+      ];
+    })
+    .sort((a, b) => a.readyBy.localeCompare(b.readyBy) || a.orderNumber.localeCompare(b.orderNumber));
 }
 
 function reasonText(cause: RiskCause, unit: ForecastUnit) {

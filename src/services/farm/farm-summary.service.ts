@@ -1,4 +1,4 @@
-import { Between, In, LessThan, type Repository } from "typeorm";
+import { Between, In, LessThan, Not, type Repository } from "typeorm";
 import type { LoggerService } from "@/handlers/logger";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import { FarmSummary } from "@/entities/farm-summary.entity";
@@ -9,6 +9,8 @@ import { readyUnits } from "@/services/farm/farm-alerts";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { type SummaryFacts, summaryMessage, tellsPatterns, unitsWithoutFile } from "@/services/farm/farm-summary";
 import { nightOutlook, sentNext } from "@/services/farm/night-outlook";
+import { roundLine } from "@/services/farm/best-round";
+import { FarmRoundService } from "@/services/farm/farm-round.service";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
@@ -31,6 +33,7 @@ export class FarmSummaryService {
     private readonly orderForecastService: OrderForecastService,
     private readonly farmPatternService: FarmPatternService,
     private readonly nextPrintService: NextPrintService,
+    private readonly farmRoundService: FarmRoundService,
   ) {
     this.logger = loggerFactory(FarmSummaryService.name);
     this.repository = typeormService.getDataSource().getRepository(FarmSummary);
@@ -40,7 +43,8 @@ export class FarmSummaryService {
   /** The summary, counting prints since the last one planned before `dueAt`; null when there is nothing to tell */
   async message(kind: SummaryFacts["kind"], dueAt: number, now: number) {
     const [last] = await this.repository.find({
-      where: { dueAt: LessThan(new Date(dueAt)) },
+      // The weekly report counts its own prints
+      where: { dueAt: LessThan(new Date(dueAt)), kind: Not("weekly") },
       order: { dueAt: "DESC" },
       take: 1,
     });
@@ -76,11 +80,22 @@ export class FarmSummaryService {
       unsliced: readyUnits(orders, printers).filter((u) => u.printFile?.kind === "project").length,
       ordersStaleSince: stale ? lastSuccess : null,
       patterns: tellsPatterns(kind, now) ? await this.patterns(now) : [],
+      round: kind === "morning" ? await this.round(now) : null,
       tonight:
         kind === "evening"
           ? nightOutlook(printers, { ...next, ...sentNext(orders, printers, hours, now) }, hours, now)
           : [],
     });
+  }
+
+  private async round(now: number) {
+    try {
+      const round = await this.farmRoundService.best(now);
+      return round && roundLine(round, now);
+    } catch (e) {
+      this.logger.error(`Could not work out the best time for a round: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   /** The summary goes out without them rather than not at all */

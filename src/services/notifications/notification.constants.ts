@@ -8,10 +8,13 @@ export const NotificationEvent = {
   PrintPaused: "print.paused",
   PrinterOffline: "printer.offline",
   OrdersAtRisk: "orders.at_risk",
+  FilesDue: "orders.file_due",
   LowUse: "farm.low_use",
   SilentFailure: "farm.silent_failure",
   MorningSummary: "farm.morning",
   EveningSummary: "farm.evening",
+  WeeklyReport: "farm.weekly",
+  BestRound: "farm.round",
 } as const;
 
 /** Events about the farm's work rather than one printer: sent with `announce`, not `dispatch` */
@@ -20,7 +23,10 @@ export type FarmEventKey = (typeof NotificationEvent)[
   | "LowUse"
   | "SilentFailure"
   | "MorningSummary"
-  | "EveningSummary"];
+  | "EveningSummary"
+  | "FilesDue"
+  | "WeeklyReport"
+  | "BestRound"];
 export type NotificationEventKey = (typeof NotificationEvent)[keyof typeof NotificationEvent];
 export const notificationEventKeys = Object.values(NotificationEvent) as [
   NotificationEventKey,
@@ -36,10 +42,13 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.PrintPaused,
   NotificationEvent.PrinterOffline,
   NotificationEvent.OrdersAtRisk,
+  NotificationEvent.FilesDue,
   NotificationEvent.LowUse,
   NotificationEvent.SilentFailure,
   NotificationEvent.MorningSummary,
   NotificationEvent.EveningSummary,
+  NotificationEvent.WeeklyReport,
+  NotificationEvent.BestRound,
 ];
 
 /** A phone call interrupts: only what stops production or puts an order at risk, unless more is picked */

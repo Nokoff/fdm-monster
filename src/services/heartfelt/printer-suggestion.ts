@@ -9,6 +9,7 @@ import {
   TURNAROUND_SECONDS,
 } from "./attended-hours";
 import { COLOUR_MATCH_DISTANCE, colourDistance, snapToPalette } from "./colour.util";
+import { shortageText, type SpoolLeft, type SpoolShortage, spoolShortages } from "./spool-check";
 
 export interface SuggestionPrinter {
   printerId: number;
@@ -23,7 +24,7 @@ export interface SuggestionPrinter {
   /** Set on the Farm page: the fewest and most colours a print may use here; null = no limit */
   minColours?: number | null;
   maxColours?: number | null;
-  loaded: { label: string; color: string | null; type: string | null; loaded: boolean }[];
+  loaded: SpoolLeft[];
   /** Units already sent to this printer from the slicer and waiting to start; they print first */
   sentWaiting?: SentBacklog | null;
 }
@@ -92,6 +93,8 @@ export interface PrinterSuggestion {
   modelColours: FilamentWant[];
   /** False when the file lists more colours than the print uses (an unsliced project): no swaps are worked out */
   coloursChecked: boolean;
+  /** Loaded spools that may run out during the print */
+  shortages: SpoolShortage[];
   reasons: string[];
   score: number;
 }
@@ -156,6 +159,7 @@ export interface NextPrintSuggestion extends ExpectedRun {
   slots: SlotPlan[];
   modelColours: FilamentWant[];
   coloursChecked: boolean;
+  shortages: SpoolShortage[];
 }
 
 /**
@@ -292,6 +296,7 @@ export function assignNextPrints(
       slots: fit.slots,
       modelColours: fit.modelColours,
       coloursChecked: fit.coloursChecked,
+      shortages: fit.shortages,
       ...expectedRun(byId.get(fit.printerId)!, fit.freeInSeconds, unit, clock),
     };
   }
@@ -369,6 +374,8 @@ export function suggestPrinters(
               .join(", ")}`,
           );
       }
+      const shortages = distinct.length ? shortagesOn(unit.filaments, p.loaded, palette) : [];
+      for (const s of shortages) reasons.push(`Spool may run out: ${shortageText(s)}`);
       // Colour range set on the Farm page (colour-routing.ts)
       const range = { minColours: p.minColours ?? null, maxColours: p.maxColours ?? null };
       if (!takesColours(range, colours)) {
@@ -401,8 +408,9 @@ export function suggestPrinters(
       // Lower is better: unsuitable last, then swaps (each worth 4 h), then wait, offline at the end
       // Unknown (offline, or busy with no finish time) counts as 48 h, plus anything already sent here
       const wait = freeIn === null ? 48 * 3600 + backlogSeconds : freeIn;
-      // Each missing colour (a spool swap) is worth 4 hours of waiting
-      const score = (suitable ? 0 : 1e9) + missing.length * 4 * 3600 + wait + (p.online && !p.bedClear ? 300 : 0);
+      // Each missing colour (a spool swap) is worth 4 hours of waiting. A spool that runs out has to be swapped too
+      const swaps = missing.length + shortages.length;
+      const score = (suitable ? 0 : 1e9) + swaps * 4 * 3600 + wait + (p.online && !p.bedClear ? 300 : 0);
       return {
         printerId: p.printerId,
         name: p.name,
@@ -415,12 +423,26 @@ export function suggestPrinters(
         slots: distinct.length ? planSlots(p.loaded, distinct, palette) : [],
         modelColours: (distinct.length ? distinct : inFile).map((f) => want(f, palette)),
         coloursChecked: !!distinct.length,
+        shortages,
         reasons,
         score,
       };
     })
     .sort((a, b) => a.score - b.score);
 }
+
+/** The loaded spools that may run out during a print with these filaments */
+export const shortagesOn = (
+  filaments: HeartfeltFilament[],
+  loaded: SpoolLeft[],
+  palette: { name: string; hex: string }[] = [],
+) =>
+  spoolShortages(
+    filaments,
+    loaded,
+    (f, l) => spoolDistance(f, l, palette),
+    (color) => snapToPalette(color, palette)?.name ?? null,
+  );
 
 function want(
   f: { color: string | null; type: string | null },

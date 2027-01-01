@@ -6,7 +6,7 @@ export class FarmSummary {
   @PrimaryGeneratedColumn()
   id: number;
 
-  /** "morning" or "evening" */
+  /** "morning", "evening" or "weekly" */
   @Column({ type: "varchar" })
   kind: string;
 
