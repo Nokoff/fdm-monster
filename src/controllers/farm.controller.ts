@@ -11,6 +11,7 @@ import { calculateCost } from "@/services/farm/cost-calculator";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
+import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
 import { TangleResumeService } from "@/services/farm/tangle-resume.service";
 import { DefectDetectionService } from "@/services/farm/defect-detection.service";
@@ -90,6 +91,7 @@ export class FarmController {
     private readonly defectDetectionService: DefectDetectionService,
     private readonly printerCache: PrinterCache,
     private readonly orderForecastService: OrderForecastService,
+    private readonly farmPatternService: FarmPatternService,
   ) {}
 
   private readonly unloader = new FilamentUnloader();
@@ -134,6 +136,13 @@ export class FarmController {
   async setLiveAlerts(req: Request, res: Response) {
     const input = await validateInput(req.body, alertSettingsSchema);
     res.send({ settings: await this.farmAlertService.updateSettings(input) });
+  }
+
+  /** What keeps happening: repeated faults, and printers and products that fail more than the rest. Staff only. */
+  @GET()
+  @route("/live/patterns")
+  async livePatterns(_req: Request, res: Response) {
+    res.send({ patterns: await this.farmPatternService.list() });
   }
 
   @GET()

@@ -1,5 +1,12 @@
 import { alertsFor, lowUseAlert } from "@/services/farm/farm-alerts";
-import { type SummaryFacts, summaryDue, summaryMessage, unitsWithoutFile } from "@/services/farm/farm-summary";
+import type { FarmPattern } from "@/services/farm/farm-patterns";
+import {
+  type SummaryFacts,
+  summaryDue,
+  summaryMessage,
+  tellsPatterns,
+  unitsWithoutFile,
+} from "@/services/farm/farm-summary";
 import { filesFailedAlert, ordersStaleAlert } from "@/services/farm/silent-failures";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
@@ -135,6 +142,20 @@ describe("summaryMessage", () => {
     expect(off.body).toBe("Needs you:\n• Offline: P1");
     const many = message([printer(1)], { risks: Array.from({ length: 9 }, (_, i) => risk(`000${i}`)) })!;
     expect(many.body).toContain("• And 4 more, on the Live page");
+  });
+
+  it("tells on Monday mornings what keeps happening, but never sends a summary just for that", () => {
+    const monday = at(7);
+    expect(tellsPatterns("morning", monday)).toBe(true);
+    expect(tellsPatterns("evening", monday)).toBe(false);
+    expect(tellsPatterns("now", monday)).toBe(false);
+    expect(tellsPatterns("morning", monday + 24 * 3600_000)).toBe(false);
+
+    const patterns = [1, 2, 3, 4].map((n) => ({ title: `Title ${n}`, detail: `${n} times` }) as FarmPattern);
+    expect(message([printer(1)], { patterns })!.body).toBe(
+      "Keeps happening:\n• Title 1: 1 times\n• Title 2: 2 times\n• Title 3: 3 times",
+    );
+    expect(message([printer(1, { state: "idle" })], { patterns })).toBeNull();
   });
 
   it("warns that the orders may be out of date", () => {

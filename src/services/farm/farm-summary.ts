@@ -5,6 +5,7 @@
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
 import { type AttendedHours, isWorking, type OrderRisk, riskLine } from "@/services/heartfelt/order-forecast";
 import { clock, type FarmAlertItem, LOW_USE_ID, notPrintingBecause } from "./farm-alerts";
+import type { FarmPattern } from "./farm-patterns";
 import type { LivePrinterDto } from "./live-status.service";
 import { ORDERS_STALE_ID } from "./silent-failures";
 
@@ -27,6 +28,10 @@ export function summaryDue(now: number, hours: AttendedHours): { kind: SummaryKi
     return { kind: "morning", dueAt: morning };
   return null;
 }
+
+/** What keeps happening changes slowly, so once a week is enough: Monday morning */
+export const tellsPatterns = (kind: SummaryFacts["kind"], now: number) =>
+  kind === "morning" && new Date(now).getDay() === 1;
 
 export interface EndedPrint {
   printerName: string | null;
@@ -51,11 +56,14 @@ export interface SummaryFacts {
   unsliced: number;
   /** Since when the website's orders have not come through; null when they do */
   ordersStaleSince: number | null;
+  /** What keeps happening, costliest first, when this summary tells it. No reason to send a summary by itself. */
+  patterns?: FarmPattern[];
 }
 
 const MAX_NEEDS = 8;
 const MAX_RISKS = 5;
 const MAX_NEXT = 3;
+const MAX_PATTERNS = 3;
 
 const capped = (lines: string[], max: number) =>
   lines.length > max ? [...lines.slice(0, max), `And ${lines.length - max} more, on the Live page`] : lines;
@@ -130,6 +138,11 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
     const away = enabled.filter((p) => !p.online).length;
     const heading = `Will miss ship-by date${away ? ` (with ${count(away, "printer")} offline)` : ""}:`;
     sections.push([heading, ...capped(risks.map(riskLine), MAX_RISKS).map((l) => `• ${l}`)]);
+  }
+
+  if (f.patterns?.length) {
+    const lines = f.patterns.slice(0, MAX_PATTERNS).map((p) => `• ${p.title}: ${p.detail}`);
+    sections.push(["Keeps happening:", ...lines]);
   }
 
   const facts: string[] = [];

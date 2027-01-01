@@ -10,11 +10,20 @@ import { FarmAlert } from "@/entities/farm-alert.entity";
 import { PrintJob } from "@/entities/print-job.entity";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
+import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { riskLine } from "@/services/heartfelt/order-forecast";
-import { alertHistoryFacts, nextPrintFacts, orderFacts, printerFacts, printHistoryFacts, when } from "./farm-facts";
+import {
+  alertHistoryFacts,
+  nextPrintFacts,
+  orderFacts,
+  patternFacts,
+  printerFacts,
+  printHistoryFacts,
+  when,
+} from "./farm-facts";
 
 const MODEL = "claude-opus-5-6";
 const DEFAULT_DAILY_LIMIT = 30;
@@ -81,6 +90,7 @@ export class FarmAiService {
     private readonly heartfeltSyncService: HeartfeltSyncService,
     private readonly orderForecastService: OrderForecastService,
     private readonly nextPrintService: NextPrintService,
+    private readonly farmPatternService: FarmPatternService,
   ) {
     this.logger = loggerFactory(FarmAiService.name);
     const source = typeormService.getDataSource();
@@ -283,12 +293,19 @@ export class FarmAiService {
       betaZodTool({
         name: "alert_history",
         description:
-          "How often and for how long each printer needed someone in the last days (faults, pauses, offline, beds waiting to be cleared), longest first. Use it for what keeps happening or what costs time.",
+          "How often and for how long each printer needed someone in the last days (faults, pauses, offline, beds waiting to be cleared), longest first. Use it for how long things wait or what costs time.",
         inputSchema: days,
         run: async (input) => {
           const rows = await this.alerts.findBy({ startedAt: MoreThanOrEqual(since(input.days)) });
           return JSON.stringify(alertHistoryFacts(rows, Date.now()));
         },
+      }),
+      betaZodTool({
+        name: "recurring_problems",
+        description:
+          "What keeps going wrong, worked out by the server over the last 14 days and compared with the 14 before: the same fault on a printer or toolhead, a printer or product that fails clearly more than the rest, printers that keep going offline. Costliest first, each with something to check, which is a suggestion and not a diagnosis. For an offline printer, minutesLost is the time out of reach: it may have kept printing. An empty list means nothing stands out. Use it first when asked what keeps happening, what to fix or maintain, or which printer or product is unreliable.",
+        inputSchema: z.object({}),
+        run: async () => JSON.stringify(patternFacts(await this.farmPatternService.list())),
       }),
     ];
   }

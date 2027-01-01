@@ -65,6 +65,7 @@ describe("farm AI", () => {
       "suggest_next_prints",
       "print_history",
       "alert_history",
+      "recurring_problems",
     ]);
     const result = sent(1).messages.at(-1).content[0];
     expect(result).toMatchObject({ type: "tool_result", tool_use_id: "t1" });
@@ -75,7 +76,7 @@ describe("farm AI", () => {
   });
 
   it("can look up everything it is offered", async () => {
-    const calls = ["list_open_orders", "suggest_next_prints", "print_history", "alert_history"];
+    const calls = ["list_open_orders", "suggest_next_prints", "print_history", "alert_history", "recurring_problems"];
     const input = (name: string) => (name.endsWith("history") ? { days: 30 } : {});
     answers(
       200,
