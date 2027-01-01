@@ -66,6 +66,7 @@ import { FarmSummaryTask } from "./tasks/farm-summary.task";
 import { NextPrintService } from "./services/heartfelt/next-print.service";
 import { FarmAiService } from "./services/farm-ai/farm-ai.service";
 import { FarmPatternService } from "./services/farm/farm-pattern.service";
+import { PrintTimeService } from "./services/farm/print-time.service";
 import { FarmSummaryService } from "./services/farm/farm-summary.service";
 import { WhatsappCallService } from "./services/notifications/whatsapp-call.service";
 import { JwtService } from "./services/authentication/jwt.service";
@@ -152,6 +153,7 @@ export function configureContainer() {
     [di.nextPrintService]: asClass(NextPrintService).singleton(),
     [di.farmAiService]: asClass(FarmAiService).singleton(),
     [di.farmPatternService]: asClass(FarmPatternService).singleton(),
+    [di.printTimeService]: asClass(PrintTimeService).singleton(),
     [di.farmSummaryService]: asClass(FarmSummaryService).singleton(),
     [di.whatsappCallService]: asClass(WhatsappCallService).singleton(),
     [di.printerService]: asClass(PrinterService),

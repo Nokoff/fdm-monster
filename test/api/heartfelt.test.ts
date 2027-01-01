@@ -19,6 +19,8 @@ import {
 import { type HeartfeltStatusService, isoWithOffset } from "@/services/heartfelt/heartfelt-status.service";
 import { HeartfeltStatusEvent } from "@/entities/heartfelt.entity";
 import type { LiveStatusService } from "@/services/farm/live-status.service";
+import type { PrintTimeService } from "@/services/farm/print-time.service";
+import type { FileStorageService } from "@/services/file-storage.service";
 import type { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { namedPart, parseFileName, sameOrderNumber, storageFileName } from "@/services/heartfelt/unit-reference.util";
 import { parseGcodeComments, parseProjectSettings, parseSliceInfo } from "@/services/heartfelt/print-file-filaments";
@@ -396,6 +398,8 @@ describe("Heartfelt website orders", () => {
   let jobs: Repository<PrintJob>;
   let sync: HeartfeltSyncService;
   let liveStatus: LiveStatusService;
+  let files: FileStorageService;
+  let printTimes: PrintTimeService;
   let dispatch: FarmDispatchService;
   const file = make3mf();
   const sha = createHash("sha256").update(file).digest("hex");
@@ -519,6 +523,8 @@ describe("Heartfelt website orders", () => {
     dispatch = app.container.resolve(DITokens.farmDispatchService);
     roleService = app.container.resolve(DITokens.roleService);
     statusService = app.container.resolve(DITokens.heartfeltStatusService);
+    files = app.container.resolve(DITokens.fileStorageService);
+    printTimes = app.container.resolve(DITokens.printTimeService);
     events = (app.container.resolve(DITokens.typeormService) as TypeormService)
       .getDataSource()
       .getRepository(HeartfeltStatusEvent);
@@ -572,6 +578,21 @@ describe("Heartfelt website orders", () => {
     // A unit with no file and no past prints to average is assumed to take the default figurine time
     expect(u2).toMatchObject({ printSeconds: DEFAULT_FIGURINE_PRINT_SECONDS, printSecondsFrom: "average" });
     expect(u1.printSeconds).toBeGreaterThan(0);
+
+    // A file's own time is corrected once the farm knows how long prints on that model really take
+    const metadata = vi.spyOn(files, "loadMetadata").mockResolvedValue({ gcodePrintTimeSeconds: 36_000 });
+    const learned = vi.spyOn(printTimes, "learned");
+    const [f1] = (await getOrder()).units;
+    expect(f1).toMatchObject({ printSeconds: 36_000, printSecondsFrom: "file", printTimeFactor: 1 });
+    learned.mockResolvedValue({
+      models: [{ model: "Snapmaker U1", factor: 1.2, prints: 9 }],
+      figurineSeconds: 40_000,
+    });
+    const [c1, c2] = (await getOrder()).units;
+    expect(c1).toMatchObject({ printSeconds: 43_200, printSecondsFrom: "file", printTimeFactor: 1.2 });
+    expect(c2).toMatchObject({ printSeconds: 40_000, printSecondsFrom: "average" });
+    metadata.mockRestore();
+    learned.mockRestore();
 
     // The website's operations link is passed on, but only when it is an https link
     expect(u1.operationsUrl).toBe("https://shop.test/operations/items/ORD-0040-1");

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { In, IsNull, MoreThan, Not, type Repository } from "typeorm";
 import type { SentBacklog } from "@/services/heartfelt/printer-suggestion";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
+import { PrintTimeService } from "@/services/farm/print-time.service";
+import { factorFor } from "@/services/farm/print-times";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import type { LoggerService } from "@/handlers/logger";
 import {
@@ -119,8 +121,13 @@ const STAGE_CHECK_GRACE_MS = 2 * 60_000;
 const ACTIVE_JOB = ["QUEUED", "PRINTING", "PAUSED"];
 /** Print time assumed for a figurine when no file or past print gives one */
 export const DEFAULT_FIGURINE_PRINT_SECONDS = 12 * 3600;
-/** How many of the latest finished figurine prints the average print time is taken from */
-const AVERAGE_PRINT_SAMPLE = 30;
+
+interface UnitPrintTime {
+  seconds: number;
+  from: "file" | "average";
+  /** What the slicer's time was multiplied by */
+  factor: number;
+}
 
 export type FileState =
   | "none"
@@ -189,11 +196,14 @@ export interface HeartfeltUnitDto {
   /** Which printer models take its colour count, set per printer on the Farm page (colour-routing.ts) */
   route: UnitRoute;
   /**
-   * How long it should take to print, for a unit still to print: the slicer's time from its downloaded file, else
+   * How long it should take to print, for a unit still to print: the slicer's time from its downloaded file, corrected
+   * by what the farm learned (printTimeFactor), else
    * the average of the latest finished figurine prints. Null for units printed, printing or no longer in a paid order.
    */
   printSeconds: number | null;
   printSecondsFrom: "file" | "average" | null;
+  /** How many times the slicer's time prints on its printer model take; 1 when not known yet */
+  printTimeFactor: number | null;
 }
 
 export interface HeartfeltOrderDto {
@@ -364,6 +374,7 @@ export class HeartfeltSyncService {
     private readonly farmDispatchService: FarmDispatchService,
     private readonly heartfeltStatusService: HeartfeltStatusService,
     private readonly printerCache: PrinterCache,
+    private readonly printTimeService: PrintTimeService,
   ) {
     this.logger = loggerFactory(HeartfeltSyncService.name);
     const ds = typeormService.getDataSource();
@@ -1271,7 +1282,7 @@ export class HeartfeltSyncService {
         minColours: p.minColours,
         maxColours: p.maxColours,
       }));
-    const printTimes = await this.printTimes(orders, jobs);
+    const printTimes = await this.printTimes(orders);
     const dtos = orders.map((o) =>
       this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing, printTimes),
     );
@@ -1279,31 +1290,14 @@ export class HeartfeltSyncService {
   }
 
   /**
-   * Print time estimates for the units still to print in paid orders: the downloaded file's slicer time, else the
-   * average actual time of the latest finished figurine prints (the slicer's time where a print has no actual time).
+   * Print time estimates for the units still to print in paid orders: the downloaded file's slicer time, corrected by
+   * what prints on that printer model really take, else the average of the latest finished figurine prints.
    */
-  private async printTimes(
-    orders: HeartfeltOrder[],
-    jobs: PrintJob[],
-  ): Promise<Map<string, { seconds: number; from: "file" | "average" }>> {
-    const jobById = new Map(jobs.map((j) => [j.id, j]));
-    const finished = orders
-      .flatMap((o) => o.units)
-      .filter((u) => u.printStatus === "printed" && u.jobId && u.printedAt)
-      .sort((a, b) => new Date(b.printedAt!).getTime() - new Date(a.printedAt!).getTime())
-      .map((u) => {
-        const job = jobById.get(u.jobId!);
-        const actual = Number(job?.statistics?.actualPrintTimeSeconds);
-        const sliced = Number(job?.metadata?.gcodePrintTimeSeconds);
-        return actual > 0 ? actual : sliced > 0 ? sliced : null;
-      })
-      .filter((t): t is number => t !== null)
-      .slice(0, AVERAGE_PRINT_SAMPLE);
-    const average = finished.length
-      ? Math.round(finished.reduce((a, b) => a + b, 0) / finished.length)
-      : DEFAULT_FIGURINE_PRINT_SECONDS;
+  private async printTimes(orders: HeartfeltOrder[]): Promise<Map<string, UnitPrintTime>> {
+    const learned = await this.printTimeService.learned();
+    const average = learned.figurineSeconds ?? DEFAULT_FIGURINE_PRINT_SECONDS;
 
-    const out = new Map<string, { seconds: number; from: "file" | "average" }>();
+    const out = new Map<string, UnitPrintTime>();
     const toPrint = orders
       .filter((o) => o.status === "paid")
       .flatMap((o) => o.units)
@@ -1313,12 +1307,13 @@ export class HeartfeltSyncService {
         const meta = u.fileStorageId
           ? await this.fileStorageService.loadMetadata(u.fileStorageId).catch(() => null)
           : null;
-        const seconds = Number(meta?.gcodePrintTimeSeconds);
+        const sliced = Number(meta?.gcodePrintTimeSeconds);
+        const factor = factorFor(learned, u.printerModel ?? u.printFile?.printer_model);
         out.set(
           u.ref,
-          Number.isFinite(seconds) && seconds > 0
-            ? { seconds: Math.round(seconds), from: "file" }
-            : { seconds: average, from: "average" },
+          Number.isFinite(sliced) && sliced > 0
+            ? { seconds: Math.round(sliced * factor), from: "file", factor }
+            : { seconds: average, from: "average", factor: 1 },
         );
       }),
     );
@@ -1342,7 +1337,7 @@ export class HeartfeltSyncService {
     website: Map<string, UnitWebsiteStatus>,
     lastPollAt: Date | null = null,
     routing: RoutingPrinter[] = [],
-    printTimes = new Map<string, { seconds: number; from: "file" | "average" }>(),
+    printTimes = new Map<string, UnitPrintTime>(),
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
@@ -1398,6 +1393,7 @@ export class HeartfeltSyncService {
           ),
           printSeconds: printTimes.get(u.ref)?.seconds ?? null,
           printSecondsFrom: printTimes.get(u.ref)?.from ?? null,
+          printTimeFactor: printTimes.get(u.ref)?.factor ?? null,
         };
       });
     const counted = units.filter((u) => !u.removed);

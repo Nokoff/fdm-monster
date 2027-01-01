@@ -17,6 +17,7 @@ function makeService() {
     } as any,
     {} as any,
     { describeFile: async () => null } as any,
+    { learned: async () => ({ models: [], figurineSeconds: null }) } as any,
   );
   service.waitBudgetMs = 50;
   return service;
@@ -127,6 +128,26 @@ describe(LiveStatusService.name, () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("corrects the time left by what prints on the printer's model really take", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const status = { print_stats: { state: "printing", filename: "a.gcode" }, virtual_sdcard: { progress: 0.5 } };
+        const result = url.includes("/metadata") ? { estimated_time: 36_000 } : { status };
+        return new Response(JSON.stringify({ result }));
+      }),
+    );
+    const service = makeService();
+    Object.assign(service as any, {
+      farmStateRepository: { find: async () => [{ printerId: 1, printerModel: "Snapmaker U1" }] },
+      printTimeService: {
+        learned: async () => ({ models: [{ model: "Snapmaker U1", factor: 1.2, prints: 9 }], figurineSeconds: null }),
+      },
+    });
+    // The second printer's model is not set: the slicer's time stands
+    expect((await service.listLive()).map((p) => p.remainingSeconds)).toEqual([21_600, 18_000]);
   });
 
   it("says why Moonraker refused", async () => {

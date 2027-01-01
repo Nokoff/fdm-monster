@@ -10,6 +10,8 @@ import { BambuType, MoonrakerType } from "@/services/printer-api.interface";
 import { NotFoundException } from "@/exceptions/runtime.exceptions";
 import { CameraSourceType } from "@/services/camera/camera-source.constants";
 import { type FileOrderMatch, HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
+import { PrintTimeService } from "./print-time.service";
+import { factorFor } from "./print-times";
 import { type LiveJob, mapBambuState, mapMoonrakerStatus, type MoonrakerFileMeta } from "./live-status.mapper";
 
 export interface LivePrinterDto extends LiveJob {
@@ -91,6 +93,7 @@ export class LiveStatusService {
     private readonly printerCache: PrinterCache,
     private readonly printerSocketStore: PrinterSocketStore,
     private readonly heartfeltSyncService: HeartfeltSyncService,
+    private readonly printTimeService: PrintTimeService,
   ) {
     this.logger = loggerFactory(LiveStatusService.name);
     this.cameraRepository = typeormService.getDataSource().getRepository(CameraStream);
@@ -105,6 +108,7 @@ export class LiveStatusService {
     const farmStates = await this.farmStateRepository.find();
     const singleColour = new Set(farmStates.filter((s) => s.maxColours === 1).map((s) => s.printerId));
     const bedClear = new Set(farmStates.filter((s) => s.bedClear).map((s) => s.printerId));
+    const models = new Map(farmStates.map((s) => [s.printerId, s.printerModel]));
 
     return Promise.all(
       printers.map(async (printer) => {
@@ -125,7 +129,7 @@ export class LiveStatusService {
             : null,
           updatedAt: new Date().toISOString(),
         };
-        const reading = await this.readingFor(printer.id, printer.printerType, printer.enabled);
+        const reading = await this.readingFor(printer.id, printer.printerType, printer.enabled, models.get(printer.id));
         const error = reading.error;
         // A Bambu printer keeps saying FAILED until its next print: once the bed is marked clear it is free again
         const job: LiveJob =
@@ -152,12 +156,17 @@ export class LiveStatusService {
    * Each printer is asked on its own, one request at a time, so a silent one holds up neither the
    * others nor the page: it shows its last answer until its request succeeds or fails.
    */
-  private async readingFor(printerId: number, printerType: number, enabled: boolean): Promise<PrinterReading> {
+  private async readingFor(
+    printerId: number,
+    printerType: number,
+    enabled: boolean,
+    model?: string | null,
+  ): Promise<PrinterReading> {
     const key = `${printerId}|${printerType}|${enabled}`;
     const feed = this.feeds.get(key) ?? {};
     this.feeds.set(key, feed);
 
-    feed.pending ??= this.jobFor(printerId, printerType, enabled)
+    feed.pending ??= this.jobFor(printerId, printerType, enabled, model)
       .then(
         (job) => void (feed.last = { job, error: null, at: Date.now() }),
         (e) =>
@@ -201,7 +210,12 @@ export class LiveStatusService {
     return { contentType: res.headers.get("content-type") ?? "image/png", body: Buffer.from(await res.arrayBuffer()) };
   }
 
-  private async jobFor(printerId: number, printerType: number, enabled: boolean): Promise<LiveJob> {
+  private async jobFor(
+    printerId: number,
+    printerType: number,
+    enabled: boolean,
+    model?: string | null,
+  ): Promise<LiveJob> {
     if (printerType === BambuType) {
       const socket = this.printerSocketStore.getPrinterSocket(printerId) as any;
       return mapBambuState(enabled && typeof socket?.getLiveState === "function" ? socket.getLiveState() : null);
@@ -211,7 +225,12 @@ export class LiveStatusService {
       const status = await this.moonrakerQuery(login.printerURL, login.apiKey, MOONRAKER_OBJECTS);
       const filename = status.print_stats?.filename;
       const meta = filename ? await this.moonrakerMeta(login.printerURL, login.apiKey, filename) : null;
-      return mapMoonrakerStatus(status, meta);
+      // The time left goes by the slicer's time, which the prints on this model may not keep
+      const factor = factorFor(await this.printTimeService.learned(), model);
+      return mapMoonrakerStatus(
+        status,
+        meta?.estimated_time ? { ...meta, estimated_time: meta.estimated_time * factor } : meta,
+      );
     }
     // Other printer types: no farm-specific live data yet
     return { ...mapBambuState(null), state: "unknown" };
