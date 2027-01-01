@@ -769,6 +769,8 @@ describe("Heartfelt website orders", () => {
     linkValid = "new";
     const first = (await request.post(`${api}/sync`).expect(200)).body;
     expect(first.downloaded).toBe(0); // old link refused, refresh still returned the old link
+    const failing = { ref: "ORD-0041-1", version: 1, error: expect.stringContaining("HTTP 403") };
+    expect(await sync.missingFiles()).toEqual([failing]);
     orders = [
       {
         ...order(8, [unit("ORD-0041-1", 1, "ready_for_print", printFile("new", { version: 1 }))]),
@@ -777,6 +779,7 @@ describe("Heartfelt website orders", () => {
       },
     ];
     await request.post(`${api}/units/ORD-0041-1/download`).expect(200);
+    expect(await sync.missingFiles()).toEqual([]);
     const o = (await request.get(`${api}/orders`).expect(200)).body.find((x: any) => x.id === "hc_0041");
     expect(o.units[0]).toMatchObject({ fileState: "ready", fileError: null });
   });
@@ -923,6 +926,7 @@ describe("Heartfelt website orders", () => {
   it("retries a failed request later with the same event ids", async () => {
     statusPosts.length = 0;
     statusFail = true;
+    expect(await statusService.stuck()).toBeNull();
     // A reprint matched by its production label only: no file version
     await sync.trackPrints([
       { printerId: 8, printerName: "Side Counter", state: "printing", fileName: "0042 - 1. A.gcode" },
@@ -932,12 +936,15 @@ describe("Heartfelt website orders", () => {
     expect(pending).toMatchObject({ status: "printing", fileVersion: null, printer: "Side Counter", attempts: 1 });
     expect(new Date(pending.nextAttemptAt!).getTime()).toBeGreaterThan(Date.now());
 
+    expect(await statusService.stuck()).toMatchObject({ waiting: 1, since: pending.seq, error: pending.lastError });
+
     await statusService.flush(); // still backing off: no request
     expect(statusPosts).toHaveLength(1);
 
     statusFail = false;
     await events.update(pending.id, { nextAttemptAt: new Date(Date.now() - 1000) });
     expect(await statusService.flush()).toMatchObject({ sent: 1 });
+    expect(await statusService.stuck()).toBeNull();
     expect(statusPosts.map((b) => b.events[0].event_id)).toEqual([pending.id, pending.id]);
     expect(statusPosts[0].events[0].file_version).toBeNull();
   });

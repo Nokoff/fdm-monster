@@ -9,12 +9,18 @@ export const NotificationEvent = {
   PrinterOffline: "printer.offline",
   OrdersAtRisk: "orders.at_risk",
   LowUse: "farm.low_use",
+  SilentFailure: "farm.silent_failure",
   MorningSummary: "farm.morning",
   EveningSummary: "farm.evening",
 } as const;
 
 /** Events about the farm's work rather than one printer: sent with `announce`, not `dispatch` */
-export type FarmEventKey = (typeof NotificationEvent)["OrdersAtRisk" | "LowUse" | "MorningSummary" | "EveningSummary"];
+export type FarmEventKey = (typeof NotificationEvent)[
+  | "OrdersAtRisk"
+  | "LowUse"
+  | "SilentFailure"
+  | "MorningSummary"
+  | "EveningSummary"];
 export type NotificationEventKey = (typeof NotificationEvent)[keyof typeof NotificationEvent];
 export const notificationEventKeys = Object.values(NotificationEvent) as [
   NotificationEventKey,
@@ -31,6 +37,7 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.PrinterOffline,
   NotificationEvent.OrdersAtRisk,
   NotificationEvent.LowUse,
+  NotificationEvent.SilentFailure,
   NotificationEvent.MorningSummary,
   NotificationEvent.EveningSummary,
 ];

@@ -1,5 +1,6 @@
-import { alertsFor } from "@/services/farm/farm-alerts";
+import { alertsFor, lowUseAlert } from "@/services/farm/farm-alerts";
 import { type SummaryFacts, summaryDue, summaryMessage, unitsWithoutFile } from "@/services/farm/farm-summary";
+import { filesFailedAlert, ordersStaleAlert } from "@/services/farm/silent-failures";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
 import type { OrderRisk } from "@/services/heartfelt/order-forecast";
@@ -140,6 +141,21 @@ describe("summaryMessage", () => {
     expect(message([printer(1)], { ordersStaleSince: at(4) })!.body).toContain(
       "No orders from the website since 04:00",
     );
+  });
+
+  it("lists the farm's own alerts, and low utilisation and old orders only once", () => {
+    const alerts = [
+      lowUseAlert(20, 50),
+      ordersStaleAlert(at(4), "fetch failed", at(7)),
+      filesFailedAlert([{ ref: "ORD-0001-1", version: 1, error: null, since: at(5) }]),
+    ];
+    const m = message([printer(1)], { alerts, ordersStaleSince: at(4) })!;
+    expect(m.title).toContain("2 things to do");
+    expect(m.body.split("\n")).toEqual([
+      "Needs you:",
+      "• Website orders not arriving (None since 04:00: cannot be reached)",
+      "• A print file won't download (ORD-0001-1)",
+    ]);
   });
 });
 

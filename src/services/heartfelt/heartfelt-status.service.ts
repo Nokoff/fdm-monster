@@ -377,6 +377,17 @@ export class HeartfeltStatusService {
     };
   }
 
+  /** The queue, when its oldest event was tried and the website did not take it; null while updates get through */
+  async stuck(): Promise<{ waiting: number; since: number; error: string | null } | null> {
+    if (!this.isEnabled()) return null;
+    const [[oldest], waiting] = await this.eventRepository.findAndCount({
+      where: { state: "pending" },
+      order: { seq: "ASC" },
+      take: 1,
+    });
+    return oldest?.attempts ? { waiting, since: oldest.seq, error: oldest.lastError } : null;
+  }
+
   /** The newest event per unit, for the orders page */
   async latestByUnit(refs: string[]): Promise<Map<string, UnitWebsiteStatus>> {
     const map = new Map<string, UnitWebsiteStatus>();
