@@ -120,13 +120,23 @@ it("passes on the suggested next prints with the colours to load", () => {
     neededColours: 2,
     coloursChecked: true,
     missing: [{ color: "#FFFFFF", type: "PLA", paletteName: "White" }],
+    expectedEnd: at(22).toISOString(),
+    standsStillSeconds: 9 * 3600,
+    endEstimated: false,
   } as any;
   const facts = nextPrintFacts({ "1": suggestion }, [
     { printerId: 1, name: "P1" },
     { printerId: 2, name: "P2" },
   ]);
   expect(facts).toMatchObject([
-    { printer: "P1", unit: "ORD-0001-1", coloursLoaded: "1 of 2", coloursToLoad: ["White"] },
+    {
+      printer: "P1",
+      unit: "ORD-0001-1",
+      coloursLoaded: "1 of 2",
+      coloursToLoad: ["White"],
+      expectedEnd: "Mon 5 Jan 22:00",
+      hoursStandingStillAfter: 9,
+    },
   ]);
   expect(JSON.stringify(facts)).not.toContain("Secret");
 });

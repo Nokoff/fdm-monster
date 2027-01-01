@@ -9,6 +9,7 @@ import {
 } from "@/services/farm/farm-summary";
 import { filesFailedAlert, ordersStaleAlert } from "@/services/farm/silent-failures";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
+import type { PrinterOutlook } from "@/services/farm/night-outlook";
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
 import type { OrderRisk } from "@/services/heartfelt/order-forecast";
 
@@ -124,6 +125,39 @@ describe("summaryMessage", () => {
       title: "🌙 Evening: 1 of 1 printing, nothing to do",
       body: "",
     });
+  });
+
+  it("says in the evening what to start and how the night goes, without saying it twice", () => {
+    const line = (printerId: number, kind: PrinterOutlook["kind"], text: string): PrinterOutlook => ({
+      printerIds: [printerId],
+      kind,
+      text: `P${printerId}: ${text}`,
+    });
+    const printers = [
+      printer(1, { state: "idle" }),
+      printer(2, { remainingSeconds: 3600 }),
+      printer(3, { state: "idle" }),
+    ];
+    const tonight = [line(1, "start", "start ORD-0001-1 (until ~08:10)"), line(2, "through", "prints until 06:30")];
+    expect(message(printers, { kind: "evening", waiting: 2, tonight })).toEqual({
+      title: "🌙 Evening: 1 of 3 printing, 2 things to do",
+      body: [
+        "Needs you:",
+        "• Start a print: P3",
+        "",
+        "Tonight:",
+        "• P1: start ORD-0001-1 (until ~08:10)",
+        "• P2: prints until 06:30",
+        "",
+        "Prints: 2 ready to start",
+      ].join("\n"),
+    });
+
+    const many = Array.from({ length: 9 }, (_, i) => line(i + 1, "through", "prints until 06:30"));
+    expect(message(printers, { kind: "evening", tonight: many })!.body).toContain("• And 3 more, on the Live page");
+    // With nothing waiting, a printer with nothing to start is no news
+    const idle = [printer(1, { state: "idle" })];
+    expect(message(idle, { kind: "evening", tonight: [line(1, "nothing", "nothing is ready")] })).toBeNull();
   });
 
   it("never names the figurine an offline printer was printing", () => {

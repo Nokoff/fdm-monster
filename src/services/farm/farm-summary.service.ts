@@ -8,7 +8,9 @@ import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { readyUnits } from "@/services/farm/farm-alerts";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { type SummaryFacts, summaryMessage, tellsPatterns, unitsWithoutFile } from "@/services/farm/farm-summary";
+import { nightOutlook, sentNext } from "@/services/farm/night-outlook";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
+import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 
 /** Farm fork: how the farm stands, in words: for the morning and evening summary and for a call to the owner. */
@@ -28,6 +30,7 @@ export class FarmSummaryService {
     private readonly heartfeltSyncService: HeartfeltSyncService,
     private readonly orderForecastService: OrderForecastService,
     private readonly farmPatternService: FarmPatternService,
+    private readonly nextPrintService: NextPrintService,
   ) {
     this.logger = loggerFactory(FarmSummaryService.name);
     this.repository = typeormService.getDataSource().getRepository(FarmSummary);
@@ -46,11 +49,13 @@ export class FarmSummaryService {
 
     // First and on its own: on a new farm this creates the row the others read
     const status = await this.heartfeltSyncService.status();
-    const [printers, alerts, orders, forecast, ended] = await Promise.all([
+    const [printers, alerts, orders, forecast, hours, next, ended] = await Promise.all([
       this.farmAlertService.listLive(),
       this.farmAlertService.listOpen(),
       this.heartfeltSyncService.listOrders(false),
       this.orderForecastService.forecast(),
+      this.orderForecastService.attendedHours(),
+      kind === "evening" ? this.nextPrintService.nextPrints(now) : {},
       this.jobRepository.find({
         select: { id: true, printerName: true, status: true },
         where: { endedAt: Between(new Date(since), new Date(now)), status: In(["COMPLETED", "FAILED", "CANCELLED"]) },
@@ -71,6 +76,10 @@ export class FarmSummaryService {
       unsliced: readyUnits(orders, printers).filter((u) => u.printFile?.kind === "project").length,
       ordersStaleSince: stale ? lastSuccess : null,
       patterns: tellsPatterns(kind, now) ? await this.patterns(now) : [],
+      tonight:
+        kind === "evening"
+          ? nightOutlook(printers, { ...next, ...sentNext(orders, printers, hours, now) }, hours, now)
+          : [],
     });
   }
 

@@ -630,6 +630,9 @@ describe("Heartfelt website orders", () => {
       const next = (await request.get(`${api}/next-prints`).expect(200)).body;
       // Only the printing printer can take it; the others are offline or disabled
       expect(next).toEqual({ "1": [expect.objectContaining({ ref: "ORD-0040-1" })] });
+      // When it runs depends on the time of day; that it is worked out does not
+      expect(Date.parse(next[1][0].expectedStart)).toBeGreaterThan(Date.now());
+      expect(Date.parse(next[1][0].expectedEnd)).toBeGreaterThan(Date.parse(next[1][0].expectedStart));
 
       // The offline printer was printing it when it dropped off: not offered to another
       const lastSeen = (await liveStatus.listLive()) as any[];

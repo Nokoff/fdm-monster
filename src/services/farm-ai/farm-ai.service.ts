@@ -265,7 +265,7 @@ export class FarmAiService {
       betaZodTool({
         name: "suggest_next_prints",
         description:
-          "The unit the server suggests to print next on each printer, by urgency and loaded colours, and the colours to load for it. Use it when asked what to print or start, or on which printer.",
+          "The unit the server suggests to print next on each printer, by urgency and loaded colours, the colours to load for it, when it should end and how long the printer then stands still because no one is there. Use it when asked what to print or start, on which printer, or about the night.",
         inputSchema: z.object({}),
         run: async () => {
           const [next, printers] = await Promise.all([

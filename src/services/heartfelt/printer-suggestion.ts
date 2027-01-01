@@ -1,6 +1,13 @@
 import type { HeartfeltFilament } from "@/entities/heartfelt.entity";
 import { printerModelMatches } from "@/services/farm/printer-model.util";
 import { colourRangeText, takesColours, unitColourCount } from "@/services/farm/colour-routing";
+import {
+  type AttendedHours,
+  nextAttended,
+  runsThroughNight,
+  standsStillSeconds,
+  TURNAROUND_SECONDS,
+} from "./attended-hours";
 import { COLOUR_MATCH_DISTANCE, colourDistance, snapToPalette } from "./colour.util";
 
 export interface SuggestionPrinter {
@@ -109,9 +116,27 @@ export interface NextPrintCandidate extends SuggestionUnit {
   lateToStart?: boolean;
   /** Another unit of this order is already printed, queued or on a printer */
   orderStarted?: boolean;
+  /** Expected print time; null when nothing is known */
+  printSeconds?: number | null;
+  /** The file's slicer time, or the average of recent prints */
+  printSecondsFrom?: "file" | "average" | null;
 }
 
-export interface NextPrintSuggestion {
+/** When a next print would run, if it starts as soon as the printer is free and someone is there */
+export interface ExpectedRun {
+  /** ISO; null when the printer does not say when it is free, or is paused */
+  expectedStart: string | null;
+  /** ISO; null without a start or a print time */
+  expectedEnd: string | null;
+  /** How long the printer then waits for someone to be there; 0 when the next print can follow. Null without an end */
+  standsStillSeconds: number | null;
+  /** Goes on after closing and ends around opening time or later */
+  runsThroughNight: boolean;
+  /** The print time is the farm's average, not the file's own */
+  endEstimated: boolean;
+}
+
+export interface NextPrintSuggestion extends ExpectedRun {
   ref: string;
   orderNumber: string;
   customerName: string;
@@ -144,6 +169,27 @@ export function isLateToStart(shipBy: string | null | undefined, printSeconds: n
   return shipDay - (printSeconds ?? 0) * 1000 <= now;
 }
 
+const DAY_SECONDS = 24 * 3600;
+
+export function expectedRun(
+  printer: Pick<SuggestionPrinter, "state">,
+  freeInSeconds: number | null,
+  unit: Pick<NextPrintCandidate, "printSeconds" | "printSecondsFrom">,
+  clock: { now: number; hours: AttendedHours } | null,
+): ExpectedRun {
+  // A paused print goes on when someone resumes it, so its time left says nothing about the hour
+  const known = clock && freeInSeconds !== null && printer.state !== "paused";
+  const start = known ? nextAttended(clock.now + (freeInSeconds + TURNAROUND_SECONDS) * 1000, clock.hours) : null;
+  const end = start !== null && unit.printSeconds ? start + unit.printSeconds * 1000 : null;
+  return {
+    expectedStart: start === null ? null : new Date(start).toISOString(),
+    expectedEnd: end === null ? null : new Date(end).toISOString(),
+    standsStillSeconds: end === null ? null : standsStillSeconds(end, clock!.hours),
+    runsThroughNight: end !== null && runsThroughNight(start!, end, clock!.hours),
+    endEstimated: end !== null && unit.printSecondsFrom !== "file",
+  };
+}
+
 const BUSY = ["printing", "paused"];
 /** States whose Live card shows a next print. Any other printer must not take a unit it would hide. */
 const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
@@ -151,31 +197,62 @@ const TAKES_NEXT_PRINT = [...BUSY, "complete", "idle", "cancelled"];
 /**
  * Farm fork: gives each printer its own unit to print next, so no unit is suggested twice. Express orders go first, as
  * in the Live page's queue, then orders that are late to start. Then units of orders already started, including orders started by an earlier pick here, so an order's units print together. Within that,
- * every printer and unit pairing is scored as in suggestPrinters (spool swaps and the wait until the printer is free)
- * and the best is taken first. Equal scores go to the earliest ship-by date, then to a printer already on that order.
+ * every printer and unit pairing is scored as in suggestPrinters (spool swaps and the wait until the printer is free),
+ * plus the hours its print would leave the printer standing still at night, and the best is taken first. Those hours
+ * count only as far as another unit of the same urgency would do better on that printer: with nothing better to print,
+ * a short print still beats none. They never hold back a unit whose order could miss its ship-by day by waiting. Equal
+ * scores go to the earliest ship-by date, then to a printer already on that order.
  * A printer is left out when no unit it can print is left. Keyed by printer id.
  */
 export function assignNextPrints(
   printers: (SuggestionPrinter & { currentOrder?: string | null })[],
   candidates: NextPrintCandidate[],
   palette: { name: string; hex: string }[] = [],
+  /** Without it, nights are left out */
+  clock: { now: number; hours: AttendedHours } | null = null,
 ): Record<number, NextPrintSuggestion> {
   const takers = printers.filter((p) => p.online && TAKES_NEXT_PRINT.includes(p.state));
-  const currentOrder = new Map(takers.map((p) => [p.printerId, p.currentOrder]));
+  const byId = new Map(takers.map((p) => [p.printerId, p]));
+  // A unit passed over waits for the print that goes first: a day, or longer behind a very long one
+  const setback = Math.max(DAY_SECONDS, ...candidates.map((c) => c.printSeconds ?? 0)) + TURNAROUND_SECONDS;
+  // An order's units may all have to go through one printer
+  const orderSeconds = new Map<string, number>();
+  for (const c of candidates) {
+    const seconds = c.printSeconds || UNKNOWN_PRINT_SECONDS;
+    orderSeconds.set(c.orderNumber, (orderSeconds.get(c.orderNumber) ?? 0) + seconds);
+  }
+  const night = (unit: NextPrintCandidate, fit: PrinterSuggestion) => {
+    const printSeconds = unit.printSeconds || UNKNOWN_PRINT_SECONDS;
+    const run = expectedRun(byId.get(fit.printerId)!, fit.freeInSeconds, { printSeconds }, clock);
+    if (run.expectedStart === null) return { idle: 0, canWait: false };
+    const ifPassedOver = nextAttended(Date.parse(run.expectedStart) + setback * 1000, clock!.hours);
+    return {
+      idle: run.standsStillSeconds!,
+      canWait: !unit.lateToStart && !isLateToStart(unit.shipBy, orderSeconds.get(unit.orderNumber), ifPassedOver),
+    };
+  };
   const pairs = candidates.flatMap((unit) =>
     suggestPrinters(unit, takers, palette)
       .filter((fit) => fit.suitable)
-      .map((fit) => ({ unit, fit, sameOrder: currentOrder.get(fit.printerId) === unit.orderNumber })),
+      .map((fit) => ({
+        unit,
+        fit,
+        sameOrder: byId.get(fit.printerId)!.currentOrder === unit.orderNumber,
+        ...night(unit, fit),
+        score: fit.score,
+      })),
   );
   // A printer with few units to choose from wins a tie, so it is not left with nothing
   const choices = new Map<number, number>();
   for (const { fit } of pairs) choices.set(fit.printerId, (choices.get(fit.printerId) ?? 0) + 1);
   const started = new Set(candidates.filter((c) => c.orderStarted).map((c) => c.orderNumber));
+  const urgency = ({ unit, fit }: (typeof pairs)[number]) =>
+    [fit.printerId, !!unit.express, !!unit.lateToStart, started.has(unit.orderNumber)].join();
   const rank = (a: (typeof pairs)[number], b: (typeof pairs)[number]) =>
     Number(!!b.unit.express) - Number(!!a.unit.express) ||
     Number(!!b.unit.lateToStart) - Number(!!a.unit.lateToStart) ||
     Number(started.has(b.unit.orderNumber)) - Number(started.has(a.unit.orderNumber)) ||
-    a.fit.score - b.fit.score ||
+    a.score - b.score ||
     (a.unit.shipBy ?? "9999").localeCompare(b.unit.shipBy ?? "9999") ||
     a.unit.orderNumber.localeCompare(b.unit.orderNumber) ||
     Number(b.sameOrder) - Number(a.sameOrder) ||
@@ -187,7 +264,11 @@ export function assignNextPrints(
   const taken = new Set<string>();
   // Ranked again after each pick: it can make that unit's order a started one
   for (;;) {
-    const [best] = pairs.filter((x) => !result[x.fit.printerId] && !taken.has(x.unit.ref)).sort(rank);
+    const open = pairs.filter((x) => !result[x.fit.printerId] && !taken.has(x.unit.ref));
+    const leastIdle = new Map<string, number>();
+    for (const x of open) leastIdle.set(urgency(x), Math.min(x.idle, leastIdle.get(urgency(x)) ?? Infinity));
+    for (const x of open) x.score = x.fit.score + (x.canWait ? x.idle - leastIdle.get(urgency(x))! : 0);
+    const [best] = open.sort(rank);
     if (!best) return result;
     const { unit, fit } = best;
     taken.add(unit.ref);
@@ -211,6 +292,7 @@ export function assignNextPrints(
       slots: fit.slots,
       modelColours: fit.modelColours,
       coloursChecked: fit.coloursChecked,
+      ...expectedRun(byId.get(fit.printerId)!, fit.freeInSeconds, unit, clock),
     };
   }
 }
