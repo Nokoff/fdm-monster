@@ -73,10 +73,10 @@ export function weekFigures({ from, to, jobs, orders, time, printedStages }: Wee
   for (const o of orders) {
     const day = shipDay(o.shipBy);
     const units = o.units.filter((u) => !u.removed);
-    if (o.status !== "paid" || !units.length || day === null || day < from || day >= to) continue;
-    // Printed without the farm seeing it: nobody knows when, so it is not called late
+    if (o.status === "cancelled" || !units.length || day === null || day < from || day >= to) continue;
+    // Printed or shipped without the farm seeing it: nobody knows when, so it is not called late
     const made = units.every((u) =>
-      u.printedAt ? new Date(u.printedAt).getTime() < day : printedStages.includes(u.stage),
+      u.printedAt ? new Date(u.printedAt).getTime() < day : o.status === "completed" || printedStages.includes(u.stage),
     );
     if (made) inTime++;
     else late.push(o.number);

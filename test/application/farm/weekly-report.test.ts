@@ -82,8 +82,12 @@ describe("week figures", () => {
       order("0005", "2026-01-12", [waiting]),
       order("0006", "2026-01-08", [waiting], { status: "cancelled" }),
       order("0007", "2026-01-08", [printed(6), { ...waiting, removed: true }]),
+      // Shipped: the website calls these completed
+      order("0008", "2026-01-08", [printed(6)], { status: "completed" }),
+      order("0009", "2026-01-08", [printed(9)], { status: "completed" }),
+      order("0010", "2026-01-08", [waiting], { status: "completed" }),
     ];
-    expect(figures({ orders }).orders).toEqual({ due: 5, inTime: 3, late: ["0002", "0003"] });
+    expect(figures({ orders }).orders).toEqual({ due: 8, inTime: 5, late: ["0002", "0003", "0009"] });
   });
 
   it("adds up the hours lost by cause, worst first, with the printers they cost most", () => {
