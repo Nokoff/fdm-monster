@@ -61,6 +61,7 @@ export class FarmAlertTask implements TaskService {
       await this.remind(now);
       await this.reportFilesDue(now);
       await this.reportReprints(now);
+      await this.reportFileChecks(now);
       await this.reportLowUse(printers, now);
     }
     // Last: counting hours must not hold up a message
@@ -122,6 +123,18 @@ export class FarmAlertTask implements TaskService {
       emoji: "🔁",
       many: (n) => `${n} prints failed: print them again`,
       tags: ["repeat"],
+    });
+  }
+
+  /** Once per file version */
+  private reportFileChecks(now: number) {
+    return this.reportOnce(NotificationEvent.FileCheck, this.farmAlertService.fileChecks(), now, {
+      // The website's version can come in a little before its file
+      holdMs: this.reprintHoldMs,
+      againAfterMs: Infinity,
+      emoji: "🔍",
+      many: (n) => `${n} print files do not look right`,
+      tags: ["mag"],
     });
   }
 
@@ -187,7 +200,7 @@ export class FarmAlertTask implements TaskService {
   }
 
   private async reportLowUse(printers: LivePrinterDto[], now: number) {
-    if (now < this.retryAt) return;
+    if (now < this.retryAt || this.farmAlertService.isSnoozed(LOW_USE_ID)) return;
     // The network or the whole farm is off: that is not about starting prints
     if (!printers.some((p) => p.enabled && p.online)) return;
 

@@ -103,6 +103,7 @@ export class NextPrintService {
       operationsUrl: u.operationsUrl,
       needsSlicing: u.printFile?.kind === "project",
       unsliced: u.printFile?.kind === "project",
+      fileProblems: (u.warnings ?? []).filter((w) => w.code === "file_check").map((w) => w.message),
       printerModel: u.printerModel,
       filaments: u.filaments,
       colourCount: u.colourCount,

@@ -59,6 +59,8 @@ export function printerFacts(printers: (LivePrinterDto & { alerts: OpenFarmAlert
         urgent: a.severity === "critical" || undefined,
         since: when(a.since),
         action: a.action,
+        // Not the reason: a person typed it
+        snoozed: a.snooze ? (a.snooze.until ? `until ${when(a.snooze.until)}` : "until it is over") : undefined,
       })),
     };
   });
@@ -109,6 +111,7 @@ export function nextPrintFacts(
         express: s.express || undefined,
         lateToStart: s.lateToStart || undefined,
         mustBeSliced: s.needsSlicing || undefined,
+        checkFileFirst: s.fileProblems?.length ? s.fileProblems : undefined,
         coloursLoaded: s.coloursChecked ? `${s.matchedColours} of ${s.neededColours}` : "not known",
         coloursToLoad: s.missing.map(spool),
         expectedEnd: s.expectedEnd ? when(s.expectedEnd) : undefined,

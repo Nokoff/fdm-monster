@@ -1327,7 +1327,8 @@ describe("Heartfelt website orders", () => {
         expect(await jobs.findOneByOrFail({ id: early1.jobId })).toMatchObject({ status: "QUEUED" });
         const u1 = await unit47("ORD-0047-1");
         expect(u1).toMatchObject({ stage: "print_prep", jobStatus: "QUEUED" });
-        expect(u1.warnings).toEqual([]);
+        // The made-up file says no print time
+        expect(u1.warnings).toMatchObject([{ code: "file_check", message: expect.stringContaining("no print time") }]);
 
         expect(await jobs.findOneByOrFail({ id: early2.jobId })).toMatchObject({
           status: "CANCELLED",

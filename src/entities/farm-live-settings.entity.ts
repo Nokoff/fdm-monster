@@ -35,6 +35,14 @@ export class FarmLiveSettings {
   @Column({ default: 21 })
   attendedTo: number;
 
+  /** Weekdays (0 = Sunday) with other hours than those; null for a day = nobody is there */
+  @Column({ type: "simple-json", nullable: true })
+  attendedDays: Record<string, { from: number; to: number } | null> | null;
+
+  /** Dates nobody is there, "2027-01-15" */
+  @Column({ type: "simple-json", nullable: true })
+  daysOff: string[] | null;
+
   /** Low utilisation alert: below this percentage of enabled printers printing while work waits (0 = off)... */
   @Column({ default: 50 })
   lowUseBelow: number;

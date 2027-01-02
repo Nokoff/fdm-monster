@@ -115,6 +115,8 @@ export interface NextPrintCandidate extends SuggestionUnit {
   operationsUrl: string | null;
   /** The print file is an unsliced project that must be sliced before it can print */
   needsSlicing: boolean;
+  /** What does not look right about its file (file-check.ts) */
+  fileProblems?: string[];
   /** The website marks the order as express */
   express?: boolean;
   /** The order must have started printing by now to be ready before its ship-by day */
@@ -153,6 +155,8 @@ export interface NextPrintSuggestion extends ExpectedRun {
   lateToStart: boolean;
   operationsUrl: string | null;
   needsSlicing: boolean;
+  /** What does not look right about its file (file-check.ts) */
+  fileProblems?: string[];
   matchedColours: number;
   neededColours: number;
   /** How many colours the print uses (the file's, or the website's count); 0 when unknown */
@@ -305,6 +309,7 @@ export function assignNextPrints(
       lateToStart: !!unit.lateToStart,
       operationsUrl: unit.operationsUrl,
       needsSlicing: unit.needsSlicing,
+      fileProblems: unit.fileProblems ?? [],
       matchedColours: fit.matchedColours,
       neededColours: fit.neededColours,
       colours: fit.colours,

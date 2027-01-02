@@ -1,4 +1,5 @@
 import { routeUnit, type RoutingPrinter, type UnitRoute } from "@/services/farm/colour-routing";
+import { jobPrinterModel } from "@/services/farm/printer-model.util";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,7 +26,9 @@ import { FileAnalysisService } from "@/services/file-analysis.service";
 import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { BadRequestException, NotFoundException } from "@/exceptions/runtime.exceptions";
 import { HeartfeltClient, HeartfeltHttpError } from "./heartfelt.client";
+import { fileProblems } from "./file-check";
 import { readPrintFileFilaments } from "./print-file-filaments";
+import { readPrintFileSize } from "./print-file-size";
 import {
   figurineName,
   namedPart,
@@ -127,6 +130,8 @@ interface UnitPrintTime {
   from: "file" | "average";
   /** What the slicer's time was multiplied by */
   factor: number;
+  /** What does not look right about its file (file-check.ts) */
+  problems: string[];
 }
 
 export type FileState =
@@ -148,7 +153,8 @@ export interface UnitWarning {
     | "printed_early"
     | "early_print"
     | "old_file_version"
-    | "website_stage_mismatch";
+    | "website_stage_mismatch"
+    | "file_check";
   message: string;
 }
 
@@ -739,6 +745,7 @@ export class HeartfeltSyncService {
         return { metadata: { fileName: pf.name } as any, thumbnails: [] as any[] };
       });
       const filaments = await readPrintFileFilaments(tmp).catch(() => [] as HeartfeltFilament[]);
+      const size = await readPrintFileSize(tmp).catch(() => null);
       const fileHash = await this.fileStorageService.calculateFileHash(tmp);
 
       let name = storageFileName(u.fileBase, pf.name, pf.version);
@@ -757,7 +764,7 @@ export class HeartfeltSyncService {
           : [];
         await this.fileStorageService.saveMetadata(
           fileStorageId,
-          { ...analysis.metadata, heartfeltRef: u.ref, heartfeltFileVersion: pf.version },
+          { ...analysis.metadata, printFileSize: size, heartfeltRef: u.ref, heartfeltFileVersion: pf.version },
           fileHash,
           name,
           thumbs,
@@ -1282,7 +1289,7 @@ export class HeartfeltSyncService {
         minColours: p.minColours,
         maxColours: p.maxColours,
       }));
-    const printTimes = await this.printTimes(orders);
+    const printTimes = await this.printTimes(orders, routing);
     const dtos = orders.map((o) =>
       this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing, printTimes),
     );
@@ -1293,10 +1300,12 @@ export class HeartfeltSyncService {
    * Print time estimates for the units still to print in paid orders: the downloaded file's slicer time, corrected by
    * what prints on that printer model really take, else the average of the latest finished figurine prints.
    */
-  private async printTimes(orders: HeartfeltOrder[]): Promise<Map<string, UnitPrintTime>> {
+  private async printTimes(orders: HeartfeltOrder[], routing: RoutingPrinter[]): Promise<Map<string, UnitPrintTime>> {
     const learned = await this.printTimeService.learned();
     const average = learned.figurineSeconds ?? DEFAULT_FIGURINE_PRINT_SECONDS;
 
+    const farm = { models: routing.map((p) => p.printerModel!), usualSeconds: learned.figurineSeconds };
+    const websiteColours = new Map(orders.flatMap((o) => [...colourCountsFrom(o.payload)]));
     const out = new Map<string, UnitPrintTime>();
     const toPrint = orders
       .filter((o) => o.status === "paid")
@@ -1309,11 +1318,31 @@ export class HeartfeltSyncService {
           : null;
         const sliced = Number(meta?.gcodePrintTimeSeconds);
         const factor = factorFor(learned, u.printerModel ?? u.printFile?.printer_model);
+        const known = Number.isFinite(sliced) && sliced > 0;
+        // An unsliced project is sliced again before it prints, and an old version is replaced
+        const toCheck = u.printFile?.kind !== "project" && !PRINTED_STAGES.includes(u.stage);
+        const checked = meta && toCheck && this.fileState(u) === "ready";
+        const problems = checked
+          ? fileProblems(
+              {
+                websiteModel: u.printFile?.printer_model ?? null,
+                websiteColours: u.colourCount ?? websiteColours.get(u.ref) ?? null,
+                fileModel: jobPrinterModel(meta),
+                filaments: u.filaments ?? [],
+                slicedSeconds: known ? sliced : null,
+                timeFactor: factor,
+                size: meta.printFileSize
+                  ? { ...meta.printFileSize, partHeight: meta.printFileSize.partHeight ?? meta.maxLayerZ ?? null }
+                  : null,
+              },
+              farm,
+            )
+          : [];
         out.set(
           u.ref,
-          Number.isFinite(sliced) && sliced > 0
-            ? { seconds: Math.round(sliced * factor), from: "file", factor }
-            : { seconds: average, from: "average", factor: 1 },
+          known
+            ? { seconds: Math.round(sliced * factor), from: "file", factor, problems }
+            : { seconds: average, from: "average", factor: 1, problems },
         );
       }),
     );
@@ -1381,7 +1410,14 @@ export class HeartfeltSyncService {
           earlyPrint: u.earlyPrint,
           sentToPrinterId: u.sentToPrinterId ?? null,
           sentToAt: u.sentToAt ?? null,
-          warnings: this.unitWarnings(u, { website: website.get(u.ref) ?? null, lastPollAt }),
+          warnings: [
+            ...this.unitWarnings(u, { website: website.get(u.ref) ?? null, lastPollAt }),
+            ...(printTimes.get(u.ref)?.problems ?? []).map((message): UnitWarning => ({
+              level: "warning",
+              code: "file_check",
+              message,
+            })),
+          ],
           route: routeUnit(
             {
               filaments: u.filaments,

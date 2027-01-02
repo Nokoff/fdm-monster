@@ -84,12 +84,12 @@ export class FarmSummaryService {
       noFile: unitsWithoutFile(orders),
       unsliced: readyUnits(orders, printers).filter((u) => u.printFile?.kind === "project").length,
       ordersStaleSince: stale ? lastSuccess : null,
-      patterns: tellsPatterns(kind, now) ? await this.patterns(now) : [],
+      patterns: tellsPatterns(kind, now, hours) ? await this.patterns(now) : [],
       round: kind === "morning" ? await this.round(now) : null,
       swaps: kind === "morning" ? await this.swaps(now) : null,
       // Enough to order filament by: once a week
-      filament: tellsPatterns(kind, now) ? await this.filament() : null,
-      ahead: tellsPatterns(kind, now) ? await this.ahead(now) : null,
+      filament: tellsPatterns(kind, now, hours) ? await this.filament() : null,
+      ahead: tellsPatterns(kind, now, hours) ? await this.ahead(now) : null,
       moved: await this.printerAddressService.changesSince(since),
       tonight:
         kind === "evening"

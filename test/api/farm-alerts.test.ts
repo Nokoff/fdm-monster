@@ -360,6 +360,79 @@ describe("farm alerts", () => {
     await app.request.put(url).send({ lowUseBelow: 50 });
   });
 
+  describe("snoozing", () => {
+    const post = (path: string, body: object) => app.request.post(`${url}/${path}`).send(body);
+    const KEY = "1:pause-printer:Runout";
+
+    it("puts an alert off everywhere with why, and sends no reminder until the time is over", async () => {
+      const service = restart();
+      live = [printer(1, PAUSED), printer(2)];
+      await seconds(60);
+      expect(await service.snooze(KEY, "hour", "Waiting for a part", "someone")).toMatchObject({
+        reason: "Waiting for a part",
+        by: "someone",
+        until: new Date(now + 3600_000).toISOString(),
+      });
+      expect((await service.listLive())[0].alerts[0].snooze?.reason).toBe("Waiting for a part");
+      await seconds(50 * 60);
+      expect(announce).not.toHaveBeenCalled();
+      // A restart does not forget it
+      const again = restart();
+      await seconds(60);
+      expect((await again.listOpen())[0].snooze).not.toBeNull();
+      await seconds(15 * 60);
+      expect((await again.listOpen())[0].snooze).toBeNull();
+      expect(announce).toHaveBeenCalledTimes(1);
+    });
+
+    it("reminds again after a snooze, also of what it reminded of before", async () => {
+      const service = restart();
+      live = [printer(1, PAUSED)];
+      await seconds(31 * 60);
+      expect(announce).toHaveBeenCalledTimes(1);
+      await service.snooze(KEY, "4hours", "Later", null);
+      await seconds(3 * 3600);
+      expect(announce).toHaveBeenCalledTimes(1);
+      await seconds(3600 + 60);
+      expect(announce).toHaveBeenCalledTimes(2);
+    });
+
+    it("ends when the alert is over, and can be undone", async () => {
+      const service = restart();
+      live = [printer(1, { state: "complete", bedClear: false }), printer(2)];
+      await seconds(15);
+      const [bed] = await service.listOpen();
+      await service.snooze(bed.id, "cleared", "Made-up reason", null);
+      expect((await service.listOpen())[0].snooze).toMatchObject({ until: null });
+      live = [printer(1), printer(2)];
+      await seconds(120);
+      live = [printer(1, { state: "complete", bedClear: false }), printer(2)];
+      await seconds(15);
+      expect((await service.listOpen())[0].snooze).toBeNull();
+
+      await service.snooze(bed.id, "opening", "Tomorrow", null);
+      expect((await service.listOpen())[0].snooze!.until).toBe(new Date(2026, 0, 6, 7).toISOString());
+      await service.endSnooze(bed.id);
+      expect((await service.listOpen())[0].snooze).toBeNull();
+    });
+
+    it("is there over the API, with limits", async () => {
+      const service = resolve<FarmAlertService>(DITokens.farmAlertService);
+      live = [printer(1, { state: "error", stateText: "Heater fault" })];
+      const [alert] = (await app.request.get(url).expect(200)).body.alerts;
+      expect(alert).toMatchObject({ severity: "critical", snooze: null });
+      await post("snooze", { id: alert.id, for: "cleared", reason: "x" }).expect(400);
+      await post("snooze", { id: alert.id, for: "hour", reason: " " }).expect(400);
+      await post("snooze", { id: alert.id, for: "month", reason: "x" }).expect(400);
+      await post("snooze", { id: "9:gone", for: "hour", reason: "x" }).expect(404);
+      const { snooze } = (await post("snooze", { id: alert.id, for: "week", reason: "Part ordered" }).expect(200)).body;
+      expect(snooze.reason).toBe("Part ordered");
+      expect((await app.request.get(url).expect(200)).body.alerts[0].snooze).toEqual(snooze);
+      await post("unsnooze", { id: alert.id }).expect(200);
+      expect((await service.listOpen())[0].snooze).toBeNull();
+    });
+  });
+
   describe("reminders", () => {
     const reminders = () => announce.mock.calls.filter(([e]) => e === "farm.reminder").map(([, m]) => m);
 

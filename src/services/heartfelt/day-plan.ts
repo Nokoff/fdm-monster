@@ -67,7 +67,8 @@ export function planDay(
   hours: AttendedHours,
   now: number,
 ): DayPlan {
-  const until = closingTime(nextAttended(now, hours), hours) ?? now + ALWAYS_OPEN_MS;
+  const opens = nextAttended(now, hours);
+  const until = Math.min(closingTime(opens, hours) ?? Infinity, opens + ALWAYS_OPEN_MS);
   const clock = { now, hours };
   const days = new Map<number, PrinterDay>();
 

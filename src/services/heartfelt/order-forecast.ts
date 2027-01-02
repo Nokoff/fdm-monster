@@ -1,4 +1,4 @@
-import { type AttendedHours, nextAttended, TURNAROUND_SECONDS } from "./attended-hours";
+import { type AttendedHours, lastOpenDay, nextAttended, TURNAROUND_SECONDS } from "./attended-hours";
 import {
   type SuggestionPrinter,
   type SuggestionUnit,
@@ -65,6 +65,12 @@ export const isWorking = (p: Pick<SuggestionPrinter, "enabled" | "online" | "sta
 export function shipDay(shipBy: string | null) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(shipBy ?? "");
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
+}
+
+/** When its prints must be done: with nobody there on its ship-by day it has to leave on the last working day before */
+function printDeadline(shipBy: string | null, hours: AttendedHours) {
+  const day = shipDay(shipBy);
+  return day === null ? null : lastOpenDay(day, hours);
 }
 
 export interface Placed {
@@ -142,7 +148,7 @@ export function forecastRisks(
 
   const risks: OrderRisk[] = [];
   for (const order of orders) {
-    const deadline = shipDay(order.shipBy);
+    const deadline = printDeadline(order.shipBy, hours);
     if (deadline === null || !order.units.length) continue;
     const ends = order.units.some((u) => !u.ready && !u.printing) ? play((o, u) => u.ready || o === order) : readyOnly;
 
@@ -178,7 +184,10 @@ export function forecastRisks(
       shipBy: order.shipBy!,
       expectedAt: end === null ? null : new Date(end).toISOString(),
       cause,
-      reason: reasonText(cause, unit),
+      reason:
+        deadline < shipDay(order.shipBy)!
+          ? `${reasonText(cause, unit)}; nobody is there on that day, so it has to ship ${dayLabel(deadline)}`
+          : reasonText(cause, unit),
       unitRef: unit.ref,
       unitsLeft: order.units.length,
     });
@@ -244,7 +253,7 @@ export function fileDeadlines(
 
   return orders
     .flatMap((order): FileDeadline[] => {
-      const deadline = shipDay(order.shipBy);
+      const deadline = printDeadline(order.shipBy, hours);
       const units = order.units.filter((u) => !u.ready && !u.printing);
       if (deadline === null || !units.length || late.has(order.orderId)) return [];
       // No working printer can take it: a file does not help
@@ -391,10 +400,11 @@ function reasonText(cause: RiskCause, unit: ForecastUnit) {
 /** "Fri 2 Jan", from the date as the website sent it */
 export function shipByLabel(shipBy: string) {
   const at = shipDay(shipBy);
-  return at === null
-    ? shipBy
-    : new Date(at).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  return at === null ? shipBy : dayLabel(at);
 }
+
+const dayLabel = (at: number) =>
+  new Date(at).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 
 /** One order on one line. No customer name: a notification can pass through a public service such as ntfy.sh */
 export function riskLine(r: Pick<OrderRisk, "orderNumber" | "express" | "shipBy" | "expectedAt" | "reason">) {

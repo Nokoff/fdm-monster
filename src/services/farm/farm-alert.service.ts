@@ -1,6 +1,9 @@
 import { IsNull, type Repository } from "typeorm";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlert } from "@/entities/farm-alert.entity";
+import { FarmAlertSnooze } from "@/entities/farm-alert-snooze.entity";
+import { BadRequestException, NotFoundException } from "@/exceptions/runtime.exceptions";
+import { nextDayOpening } from "@/services/heartfelt/attended-hours";
 import { HeartfeltStatusService } from "@/services/heartfelt/heartfelt-status.service";
 import { HeartfeltSyncService, pollIntervalMs } from "@/services/heartfelt/heartfelt-sync.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
@@ -19,7 +22,16 @@ import {
 } from "./farm-alerts";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { DatabaseBackupService } from "./database-backup.service";
-import { failedUnits, fileDueAlert, isFileDueId, isReprintId, reprintAlerts, spoolAlerts } from "./planned-alerts";
+import {
+  failedUnits,
+  fileDueAlert,
+  fileCheckAlerts,
+  isFileCheckId,
+  isFileDueId,
+  isReprintId,
+  reprintAlerts,
+  spoolAlerts,
+} from "./planned-alerts";
 import {
   backupFailedAlert,
   isBackupId,
@@ -42,9 +54,24 @@ import {
   TROUBLE_MS,
 } from "./silent-failures";
 
+/** An alert someone put off, for every screen. It makes no sound, sends no message and is not in the summaries. */
+export interface AlertSnooze {
+  /** ISO; null = until the alert is over */
+  until: string | null;
+  reason: string;
+  by: string | null;
+  at: string;
+}
+
 export interface OpenFarmAlert extends FarmAlertItem {
   since: string;
+  snooze: AlertSnooze | null;
 }
+
+/** `opening` is the start of the next working day, `cleared` until the alert is over */
+export const SNOOZE_FOR = ["hour", "4hours", "opening", "week", "cleared"] as const;
+export type SnoozeFor = (typeof SNOOZE_FOR)[number];
+const HOUR_MS = 3600_000;
 
 export interface FarmAlertSettings {
   /** Alert when fewer than this percentage of the enabled printers print while work waits (0 = never) */
@@ -81,6 +108,8 @@ const savedFields = (a: FarmAlertItem) => ({
  */
 export class FarmAlertService {
   private readonly repository: Repository<FarmAlert>;
+  private readonly snoozeRepository: Repository<FarmAlertSnooze>;
+  private readonly snoozes = new Map<string, FarmAlertSnooze>();
   private readonly tracked = new Map<string, Tracked>();
   /** Alerts that are over, with a row still to be closed */
   private readonly ended = new Map<number, number>();
@@ -123,6 +152,7 @@ export class FarmAlertService {
     private readonly databaseBackupService: DatabaseBackupService,
   ) {
     this.repository = typeormService.getDataSource().getRepository(FarmAlert);
+    this.snoozeRepository = typeormService.getDataSource().getRepository(FarmAlertSnooze);
   }
 
   async getSettings(): Promise<FarmAlertSettings> {
@@ -150,6 +180,64 @@ export class FarmAlertService {
     return [...this.current].map((id) => this.withSince(this.tracked.get(id)!.alert));
   }
 
+  /** Puts an alert off on every screen. It comes back when the time is over, and when it clears and happens again. */
+  async snooze(key: string, how: SnoozeFor, reason: string, by: string | null): Promise<AlertSnooze> {
+    const alert = (await this.listOpen()).find((a) => a.id === key);
+    if (!alert) throw new NotFoundException("This alert is over already");
+    if (how === "cleared" && alert.severity === "critical") {
+      throw new BadRequestException("A critical alert can only be snoozed for a time");
+    }
+    const now = this.now();
+    const until = {
+      hour: now + HOUR_MS,
+      "4hours": now + 4 * HOUR_MS,
+      opening: nextDayOpening(now, await this.orderForecastService.attendedHours()),
+      week: now + 7 * 24 * HOUR_MS,
+      cleared: null,
+    }[how];
+    const row = { key, until: until === null ? null : new Date(until), reason, by, at: new Date(now) };
+    await this.snoozeRepository.save(row);
+    this.snoozes.set(key, row);
+    return this.snoozeOf(alert)!;
+  }
+
+  async endSnooze(key: string) {
+    await this.load();
+    this.snoozes.delete(key);
+    await this.snoozeRepository.delete({ key });
+  }
+
+  /** As last seen */
+  isSnoozed(key: string) {
+    const alert = this.tracked.get(key)?.alert;
+    return !!alert && this.snoozeOf(alert) !== null;
+  }
+
+  /** Null when its time is over, or when the alert became critical after it was put off for good */
+  private snoozeOf(alert: FarmAlertItem): AlertSnooze | null {
+    const s = this.snoozes.get(alert.id);
+    if (!s || (s.until ? s.until.getTime() <= this.now() : alert.severity === "critical")) return null;
+    return { until: s.until?.toISOString() ?? null, reason: s.reason, by: s.by, at: s.at.toISOString() };
+  }
+
+  /** Forgets the snoozes that are over. What still waits after its time may be reminded of again. */
+  private async cleanSnoozes() {
+    for (const [key, s] of this.snoozes) {
+      const over = s.until !== null && s.until.getTime() <= this.now();
+      if (!over && this.tracked.has(key)) continue;
+      if (over) await this.repository.update({ key, endedAt: IsNull() }, { remindedAt: null });
+      await this.snoozeRepository.delete({ key });
+      this.snoozes.delete(key);
+    }
+  }
+
+  /** The alerts that stand as last seen, without those put off */
+  private awake(wanted: (a: FarmAlertItem) => boolean): OpenFarmAlert[] {
+    return [...this.current]
+      .map((id) => this.withSince(this.tracked.get(id)!.alert))
+      .filter((a) => !a.snooze && wanted(a));
+  }
+
   /** Looks at the printers, the use of the farm, and brings the history up to date. Returns what it saw. */
   async update(): Promise<LivePrinterDto[]> {
     const printers = await this.liveStatusService.listLive();
@@ -160,29 +248,33 @@ export class FarmAlertService {
     await this.checkPlanned(printers).catch(() => undefined);
     await this.observe(printers);
     await this.save();
+    await this.cleanSnoozes();
     return printers;
   }
 
   /** The silent failures among the alerts, as last seen: these have no other message */
   silentFailures(): OpenFarmAlert[] {
-    return [...this.current]
-      .filter((id) => isStalledId(id) || isWebsiteId(id) || isBackupId(id))
-      .map((id) => this.withSince(this.tracked.get(id)!.alert));
+    return this.awake(({ id }) => isStalledId(id) || isWebsiteId(id) || isBackupId(id));
   }
 
   /** The printers that stopped in the middle of their work and wait for someone, as last seen */
   stopped(): OpenFarmAlert[] {
-    return [...this.current].map((id) => this.withSince(this.tracked.get(id)!.alert)).filter(isStopped);
+    return this.awake(isStopped);
   }
 
   /** Orders whose files must be ready soon, as last seen */
   filesDue(): OpenFarmAlert[] {
-    return [...this.current].filter(isFileDueId).map((id) => this.withSince(this.tracked.get(id)!.alert));
+    return this.awake((a) => isFileDueId(a.id));
   }
 
   /** Failed prints that have to be printed again, as last seen */
   reprints(): OpenFarmAlert[] {
-    return [...this.current].filter(isReprintId).map((id) => this.withSince(this.tracked.get(id)!.alert));
+    return this.awake((a) => isReprintId(a.id));
+  }
+
+  /** Files that do not look right for their unit, as last seen */
+  fileChecks(): OpenFarmAlert[] {
+    return this.awake((a) => isFileCheckId(a.id));
   }
 
   /** The printers whose print stands still although they say they print */
@@ -206,13 +298,18 @@ export class FarmAlertService {
   }
 
   private withSince(alert: FarmAlertItem): OpenFarmAlert {
-    return { ...alert, since: new Date(this.tracked.get(alert.id)?.since ?? this.now()).toISOString() };
+    return {
+      ...alert,
+      since: new Date(this.tracked.get(alert.id)?.since ?? this.now()).toISOString(),
+      snooze: this.snoozeOf(alert),
+    };
   }
 
   /** What was going on when the server stopped goes on from there */
   private load() {
-    this.loading ??= this.repository.findBy({ endedAt: IsNull() }).then(
-      (rows) => {
+    this.loading ??= Promise.all([this.repository.findBy({ endedAt: IsNull() }), this.snoozeRepository.find()]).then(
+      ([rows, snoozes]) => {
+        for (const s of snoozes) this.snoozes.set(s.key, s);
         for (const r of rows) {
           const alert = { ...r, id: r.key, action: "", url: null } as unknown as FarmAlertItem;
           this.tracked.set(r.key, {
@@ -343,7 +440,7 @@ export class FarmAlertService {
     const files = forecast.workingPrinters ? forecast.filesDue.map((d) => fileDueAlert(d, now)) : [];
     const next = failedUnits(orders).length ? await this.nextPrintService.nextPrints(now) : {};
     const reprints = reprintAlerts(orders, next, forecast, printers, now);
-    this.planned = [...files, ...reprints, ...spoolAlerts(printers, orders, palette)];
+    this.planned = [...files, ...reprints, ...fileCheckAlerts(orders), ...spoolAlerts(printers, orders, palette)];
     this.plannedAt = now;
   }
 

@@ -10,7 +10,7 @@ import { FarmCostingService } from "@/services/farm/farm-costing.service";
 import { calculateCost } from "@/services/farm/cost-calculator";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { LiveStatusService } from "@/services/farm/live-status.service";
-import { FarmAlertService } from "@/services/farm/farm-alert.service";
+import { FarmAlertService, SNOOZE_FOR } from "@/services/farm/farm-alert.service";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { WeeklyReportService } from "@/services/farm/weekly-report.service";
 import { FarmRoundService } from "@/services/farm/farm-round.service";
@@ -43,6 +43,8 @@ const alertSettingsSchema = z
     remindMinutes: z.number().int().min(0).max(1440).optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), "Send lowUseBelow, lowUseMinutes or remindMinutes");
+const alertId = z.string().trim().min(1).max(500);
+const snoozeSchema = z.object({ id: alertId, for: z.enum(SNOOZE_FOR), reason: z.string().trim().min(1).max(200) });
 const whatIfQuery = z.object({
   printerId: z.coerce.number().int().positive(),
   days: z.coerce.number().int().min(1).max(14),
@@ -62,9 +64,19 @@ const defectDetectionSchema = z
   .refine((v) => v.enabled !== undefined || v.spaghetti !== undefined || v.bedCheck !== undefined, {
     message: "Give enabled, spaghetti or bedCheck",
   });
+const dayHours = { from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) };
+const startsFirst = (v: { from: number; to: number }) => v.from < v.to;
+const endError = { message: "The end must be after the start", path: ["to"] };
 const attendedHoursSchema = z
-  .object({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) })
-  .refine((v) => v.from < v.to, { message: "The end must be after the start", path: ["to"] });
+  .object({
+    ...dayHours,
+    days: z
+      .record(z.enum(["0", "1", "2", "3", "4", "5", "6"]), z.object(dayHours).refine(startsFirst, endError).nullable())
+      .refine((v) => Object.values(v).filter((d) => d === null).length < 7, "Keep at least one working day")
+      .optional(),
+    daysOff: z.array(z.string().date()).max(100).optional(),
+  })
+  .refine(startsFirst, endError);
 const fromFileSchema = z.object({ fileStorageId: z.string().trim().min(1) });
 const reorderSchema = z.object({ jobIds: z.array(z.number().int().positive()) });
 const money = z.number().min(0).max(1_000_000);
@@ -159,6 +171,23 @@ export class FarmController {
   async setLiveAlerts(req: Request, res: Response) {
     const input = await validateInput(req.body, alertSettingsSchema);
     res.send({ settings: await this.farmAlertService.updateSettings(input) });
+  }
+
+  /** Puts an alert off on every screen, with why */
+  @POST()
+  @route("/live/alerts/snooze")
+  async snoozeAlert(req: Request, res: Response) {
+    const input = await validateInput(req.body, snoozeSchema);
+    const by = req.user?.username?.trim() || null;
+    res.send({ snooze: await this.farmAlertService.snooze(input.id, input.for, input.reason, by) });
+  }
+
+  @POST()
+  @route("/live/alerts/unsnooze")
+  async unsnoozeAlert(req: Request, res: Response) {
+    const { id } = await validateInput(req.body, z.object({ id: alertId }));
+    await this.farmAlertService.endSnooze(id);
+    res.send({ snooze: null });
   }
 
   /** What keeps happening: repeated faults, and printers and products that fail more than the rest. Staff only. */

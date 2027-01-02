@@ -47,8 +47,22 @@ const message = (printers: LivePrinterDto[], over: Partial<SummaryFacts> = {}) =
     ordersStaleSince: null,
     ...over,
   });
+const hours = { from: 7, to: 21 };
 const risk = (orderNumber: string) =>
   ({ orderNumber, express: false, shipBy: "2026-01-06", expectedAt: null, reason: "too few printers" }) as OrderRisk;
+
+describe("snoozed alerts", () => {
+  it("are named apart, without the reason, and ask for nothing", () => {
+    const done = printer(1, { state: "complete", bedClear: false });
+    const [bed] = alertsFor(done, at(7));
+    const snooze = { until: new Date(2026, 0, 6, 7).toISOString(), reason: "Made-up reason", by: null, at: "" };
+    const m = message([done, printer(2)], { alerts: [{ ...bed, snooze }] })!;
+    expect(m.title).toContain("nothing to do");
+    expect(m.body).toContain("Snoozed: P1 (");
+    expect(m.body).toContain("until Tue 07:00");
+    expect(m.body).not.toMatch(/Needs you|Made-up reason/);
+  });
+});
 
 describe("summaryDue", () => {
   const due = (now: number, from = 7, to = 21) => {
@@ -180,10 +194,15 @@ describe("summaryMessage", () => {
 
   it("tells on Monday mornings what keeps happening, but never sends a summary just for that", () => {
     const monday = at(7);
-    expect(tellsPatterns("morning", monday)).toBe(true);
-    expect(tellsPatterns("evening", monday)).toBe(false);
-    expect(tellsPatterns("now", monday)).toBe(false);
-    expect(tellsPatterns("morning", monday + 24 * 3600_000)).toBe(false);
+    expect(tellsPatterns("morning", monday, hours)).toBe(true);
+    expect(tellsPatterns("evening", monday, hours)).toBe(false);
+    expect(tellsPatterns("now", monday, hours)).toBe(false);
+    expect(tellsPatterns("morning", monday + 24 * 3600_000, hours)).toBe(false);
+    // Nobody is there on Mondays: Tuesday starts the week
+    const closed = { ...hours, days: { 1: null } };
+    expect(tellsPatterns("morning", monday, closed)).toBe(false);
+    expect(tellsPatterns("morning", monday + 24 * 3600_000, closed)).toBe(true);
+    expect(tellsPatterns("morning", monday + 48 * 3600_000, closed)).toBe(false);
 
     const patterns = [1, 2, 3, 4].map((n) => ({ title: `Title ${n}`, detail: `${n} times` }) as FarmPattern);
     expect(message([printer(1)], { patterns })!.body).toBe(

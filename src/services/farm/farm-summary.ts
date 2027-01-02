@@ -3,8 +3,11 @@
  * without printers. No customer names or engravings: a notification can pass through a public service such as ntfy.sh.
  */
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
-import { type AttendedHours, isWorking, type OrderRisk, riskLine } from "@/services/heartfelt/order-forecast";
+import { type AttendedHours, hoursOn } from "@/services/heartfelt/attended-hours";
+import { isWorking, type OrderRisk, riskLine } from "@/services/heartfelt/order-forecast";
+import { startsWeek } from "./weekly-report";
 import { clock, type FarmAlertItem, LOW_USE_ID, notPrintingBecause } from "./farm-alerts";
+import type { AlertSnooze } from "./farm-alert.service";
 import type { FarmPattern } from "./farm-patterns";
 import type { LivePrinterDto } from "./live-status.service";
 import { ORDERS_STALE_ID } from "./silent-failures";
@@ -18,21 +21,24 @@ const MORNING_WINDOW_MS = 2 * HOUR;
 
 /**
  * The summary that should be out by now: the morning one when the working hours start, the evening one an hour before
- * they end, while there is still time to start prints for the night. Working hours of one hour get only the morning.
+ * they end, while there is still time to start prints for the night. Working hours of one hour get only the morning, a
+ * day off gets none.
  */
 export function summaryDue(now: number, hours: AttendedHours): { kind: SummaryKind; dueAt: number } | null {
   const at = (hour: number) => new Date(now).setHours(hour, 0, 0, 0);
-  const morning = at(hours.from);
-  const evening = at(hours.to - 1);
+  const day = hoursOn(now, hours);
+  if (!day) return null;
+  const morning = at(day.from);
+  const evening = at(day.to - 1);
   if (evening > morning && now >= evening && now < evening + HOUR) return { kind: "evening", dueAt: evening };
-  if (now >= morning && now < Math.min(morning + MORNING_WINDOW_MS, at(hours.to)))
+  if (now >= morning && now < Math.min(morning + MORNING_WINDOW_MS, at(day.to)))
     return { kind: "morning", dueAt: morning };
   return null;
 }
 
-/** What keeps happening changes slowly, so once a week is enough: Monday morning */
-export const tellsPatterns = (kind: SummaryFacts["kind"], now: number) =>
-  kind === "morning" && new Date(now).getDay() === 1;
+/** What keeps happening changes slowly, so once a week is enough: the first working morning, mostly Monday's */
+export const tellsPatterns = (kind: SummaryFacts["kind"], now: number, hours: AttendedHours) =>
+  kind === "morning" && startsWeek(now, hours);
 
 export interface EndedPrint {
   printerName: string | null;
@@ -46,7 +52,7 @@ export interface SummaryFacts {
   /** Prints that ended since then are counted */
   since: number;
   printers: LivePrinterDto[];
-  alerts: FarmAlertItem[];
+  alerts: (FarmAlertItem & { snooze?: AlertSnooze | null })[];
   ended: EndedPrint[];
   /** Orders that will miss their ship-by date */
   risks: OrderRisk[];
@@ -92,7 +98,8 @@ function needsSomeone({ alerts, printers, waiting }: SummaryFacts, told: Set<num
     const names = groups.get(what) ?? [];
     groups.set(what, name === undefined || names.includes(name) ? names : [...names, name]);
   };
-  for (const a of [...alerts].sort((x, y) => rank[x.severity] - rank[y.severity])) {
+  const awake = alerts.filter((a) => !a.snooze);
+  for (const a of awake.sort((x, y) => rank[x.severity] - rank[y.severity])) {
     // Low utilisation: the printers that stand still are listed by why
     if (a.id === LOW_USE_ID) continue;
     if (a.printerId === null) add(a.detail ? `${a.title} (${a.detail})` : a.title);
@@ -104,7 +111,9 @@ function needsSomeone({ alerts, printers, waiting }: SummaryFacts, told: Set<num
     else if (a.kind !== "info")
       add(a.detail && printerOnline(printers, a) ? `${a.title} (${a.detail})` : a.title, a.printerName);
   }
+  const putOff = new Set(alerts.filter((a) => a.snooze).map((a) => a.printerId));
   for (const p of printers) {
+    if (putOff.has(p.printerId)) continue;
     const why = notPrintingBecause(p);
     // A cancelled print leaves a bed to clear without an alert
     if (why === "clear the bed") add("Clear the bed", p.name);
@@ -133,6 +142,16 @@ function endedLine({ ended, since, now }: SummaryFacts): string | null {
     total("CANCELLED") && `${total("CANCELLED")} cancelled (${names("CANCELLED")})`,
   ].filter(Boolean);
   return parts.length ? `Since ${clock(since, now)}: ${parts.join(", ")}` : null;
+}
+
+/** Named, so nothing that was put off is forgotten. Not the reason: a person typed it, and it can name a customer. */
+function snoozedLine({ alerts, now }: SummaryFacts): string | null {
+  const names = alerts.flatMap((a) => {
+    if (!a.snooze) return [];
+    const until = a.snooze.until ? ` until ${clock(Date.parse(a.snooze.until), now)}` : "";
+    return [`${a.printerId === null ? a.title : `${a.printerName} (${a.title})`}${until}`];
+  });
+  return names.length ? `Snoozed: ${names.join(", ")}` : null;
 }
 
 /** The message, or null when there is nothing worth one: nothing printed, printing, waiting or needing someone */
@@ -182,6 +201,8 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
     .slice(0, MAX_NEXT)
     .map((p) => `${p.name} ${clock(f.now + p.remainingSeconds! * 1000, f.now)}`);
   if (next.length) facts.push(`Next done: ${next.join(", ")}`);
+  const snoozed = snoozedLine(f);
+  if (snoozed) facts.push(snoozed);
   if (f.round) facts.push(f.round);
   if (f.swaps) facts.push(f.swaps);
   if (f.filament) facts.push(f.filament);

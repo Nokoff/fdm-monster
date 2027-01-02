@@ -2,13 +2,21 @@
  * Farm fork: when one visit to the farm today saves the most printer time. Pure functions, so they can be tested
  * without printers.
  */
-import { type AttendedHours, closingTime, isAttended, TURNAROUND_SECONDS } from "@/services/heartfelt/attended-hours";
+import {
+  type AttendedHours,
+  closingTime,
+  isAttended,
+  nextDayOpening,
+  TURNAROUND_SECONDS,
+} from "@/services/heartfelt/attended-hours";
 import { isWorking } from "@/services/heartfelt/order-forecast";
 import { clock } from "./farm-alerts";
 import type { OutlookPrinter } from "./night-outlook";
 
 /** Where someone is always there, a day is not over at closing: look this far ahead */
 const ALWAYS_OPEN_MS = 12 * 3600_000;
+/** Open for longer than a day, with a day off after it */
+const MAX_DAY_MS = 24 * 3600_000;
 /** Fewer than this is no round */
 const MIN_PRINTERS = 2;
 
@@ -23,7 +31,7 @@ export interface BestRound {
 
 /**
  * Every printer with a print to start waits: one that is free before the visit until then, one that is free after it
- * until the next morning. The best moment is the one with the least waiting in all. Null when one visit would not free
+ * until the next working day. The best moment is the one with the least waiting in all. Null when one visit would not free
  * at least two printers, or nobody is there now.
  */
 export function bestRound(
@@ -34,12 +42,9 @@ export function bestRound(
 ): BestRound | null {
   if (!isAttended(now, hours)) return null;
   const closing = closingTime(now, hours);
-  const last = closing === null ? now + ALWAYS_OPEN_MS : closing - TURNAROUND_SECONDS * 1000;
-  let nextVisit = last;
-  if (closing !== null) {
-    const d = new Date(now);
-    nextVisit = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, hours.from).getTime();
-  }
+  const endless = closing === null || closing - now > MAX_DAY_MS;
+  const last = endless ? now + ALWAYS_OPEN_MS : closing - TURNAROUND_SECONDS * 1000;
+  const nextVisit = endless ? last : nextDayOpening(now, hours);
   const free = printers
     .filter((p) => isWorking(p) && p.state !== "paused" && hasNext(p.printerId))
     .filter((p) => p.state !== "printing" || p.remainingSeconds !== null)

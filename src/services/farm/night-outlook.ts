@@ -22,7 +22,12 @@ export type OutlookPrinter = Pick<
 >;
 
 /** The unit a printer takes next: one sent to it from the slicer, else its Print next */
-export type OutlookNext = ExpectedRun & { ref: string; needsSlicing: boolean; shortages?: SpoolShortage[] };
+export type OutlookNext = ExpectedRun & {
+  ref: string;
+  needsSlicing: boolean;
+  shortages?: SpoolShortage[];
+  fileProblems?: string[];
+};
 
 export interface PrinterOutlook {
   printerIds: number[];
@@ -34,6 +39,9 @@ export interface PrinterOutlook {
 /** "08:10", with the weekday when that is more than a day away */
 const time = (at: number, now: number) => clock(at, at - now < 24 * 3600_000 ? at : now);
 
+/** Open on through the night, with a day off later on */
+const NO_NIGHT_MS = 24 * 3600_000;
+
 /** Starts first, then the printers that stand still, then those that print on. Nothing when there is no night. */
 export function nightOutlook(
   printers: OutlookPrinter[],
@@ -42,7 +50,7 @@ export function nightOutlook(
   now: number,
 ): PrinterOutlook[] {
   const closing = closingTime(now, hours);
-  if (closing === null || !isAttended(now, hours)) return [];
+  if (closing === null || closing - now > NO_NIGHT_MS || !isAttended(now, hours)) return [];
   const out: PrinterOutlook[] = [];
   const nothing: OutlookPrinter[] = [];
   for (const p of printers.filter(isWorking)) {
@@ -67,7 +75,7 @@ export function nightOutlook(
     }
     const spools = (n.shortages ?? []).map((s) => s.paletteName ?? s.color).join(" and ");
     const check = spools ? ` (check the spool first: ${spools} may run out)` : "";
-    const start = `${n.needsSlicing ? "slice and start" : "start"} ${n.ref}${check}`;
+    const start = `${n.needsSlicing ? "slice and start" : "start"} ${n.ref}${check}${n.fileProblems?.length ? " (check its file first)" : ""}`;
     if (!canStart) {
       // Free now, minutes before closing: its times are worked out from the morning
       add("start", `${start} before ${time(closing, closing)}`);

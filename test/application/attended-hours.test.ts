@@ -1,10 +1,89 @@
-import { closingTime, runsThroughNight, standsStillSeconds } from "@/services/heartfelt/attended-hours";
+import {
+  closingTime,
+  hoursText,
+  isAttended,
+  nextAttended,
+  nextDayOpening,
+  runsThroughNight,
+  standsStillSeconds,
+} from "@/services/heartfelt/attended-hours";
+import { forecastRisks } from "@/services/heartfelt/order-forecast";
+import { summaryDue } from "@/services/farm/farm-summary";
+import { weeklyDue } from "@/services/farm/weekly-report";
 
 const H = 3600;
 const hours = { from: 7, to: 21 };
 const always = { from: 0, to: 24 };
 /** Monday 5 January 2026 */
 const at = (day: number, h: number, m = 0) => new Date(2026, 0, day, h, m).getTime();
+
+describe("days that differ", () => {
+  // Saturdays until 13:00, Sundays closed, and Monday 12 January 2026 off
+  const week = { ...hours, days: { 0: null, 6: { from: 9, to: 13 } }, daysOff: ["2026-01-12"] };
+
+  it("have their own hours, or nobody there", () => {
+    expect(isAttended(at(9, 20), week)).toBe(true);
+    expect([8, 9, 12, 13].map((h) => isAttended(at(10, h), week))).toEqual([false, true, true, false]);
+    expect(isAttended(at(11, 12), week)).toBe(false);
+    expect(nextAttended(at(9, 22), week)).toBe(at(10, 9));
+    expect(nextAttended(at(10, 13), week)).toBe(at(13, 7));
+    expect(nextDayOpening(at(10, 10), week)).toBe(at(13, 7));
+    expect(closingTime(at(10, 10), week)).toBe(at(10, 13));
+    expect(standsStillSeconds(at(10, 14), week)).toBe((at(13, 7) - at(10, 14)) / 1000);
+  });
+
+  it("end the day where hours run on through midnight", () => {
+    const open = { ...always, days: { 0: null } };
+    expect(closingTime(at(9, 12), open)).toBe(at(11, 0));
+    expect(nextAttended(at(11, 5), open)).toBe(at(12, 0));
+    expect(
+      nextAttended(at(5, 12), { ...hours, days: Object.fromEntries([...Array(7).keys()].map((d) => [d, null])) }),
+    ).toBeGreaterThan(at(5, 12));
+  });
+
+  it("get no summary when closed, and the weekly report on the first working day", () => {
+    expect(summaryDue(at(11, 7), week)).toBeNull();
+    expect(summaryDue(at(10, 12), week)).toEqual({ kind: "evening", dueAt: at(10, 12) });
+    expect(weeklyDue(at(12, 8), week)).toBeNull();
+    expect(weeklyDue(at(13, 8), week)).toBe(at(13, 7, 1));
+    expect(weeklyDue(at(14, 8), week)).toBeNull();
+    expect(weeklyDue(at(5, 8), week)).toBe(at(5, 7, 1));
+  });
+
+  it("read as one line", () => {
+    expect(hoursText(hours, at(5, 8))).toBe("7:00 to 21:00 every day");
+    expect(hoursText(week, at(5, 8))).toBe(
+      "7:00 to 21:00 every day, except Saturday: 9:00 to 13:00, Sunday: nobody there. Days off: Mon 12 Jan",
+    );
+    expect(hoursText(week, at(13, 8))).not.toContain("Days off");
+  });
+
+  it("move an order up that should ship on a day nobody is there", () => {
+    const unit = {
+      ref: "ORD-0001-1",
+      ready: true,
+      stageLabel: "Ready to Print",
+      printSeconds: 6 * H,
+      sentToPrinterId: null,
+      printing: null,
+      printerModel: null,
+      filaments: [],
+      colourCount: 1,
+    };
+    const order = { orderId: "hc_1", orderNumber: "0001", shipBy: "2026-01-11", express: false, paidAt: null };
+    const idle = { printerId: 1, name: "P1", enabled: true, online: true, state: "idle", remainingSeconds: null };
+    const p = { ...idle, printerModel: null, bedClear: true, minColours: null, maxColours: null, loaded: [] };
+    const risks = (h: typeof hours) =>
+      forecastRisks([{ ...order, units: [unit] }] as never, [p] as never, h, at(10, 9));
+    expect(risks(hours)).toEqual([]);
+    expect(risks(week)).toMatchObject([
+      {
+        shipBy: "2026-01-11",
+        reason: expect.stringContaining("nobody is there on that day, so it has to ship Sat 10 Jan"),
+      },
+    ]);
+  });
+});
 
 describe("a print that ends when no one is there", () => {
   it("leaves the printer standing still until opening", () => {

@@ -54,6 +54,7 @@ import { AddGuestPageAccess1796400000012 } from "@/migrations/1796400000012-AddG
 import { AddFeederAutoResume1796400000013 } from "@/migrations/1796400000013-AddFeederAutoResume";
 import { AddAutoResumeDelays1796400000014 } from "@/migrations/1796400000014-AddAutoResumeDelays";
 import { FarmAlert } from "@/entities/farm-alert.entity";
+import { FarmAlertSnooze } from "@/entities/farm-alert-snooze.entity";
 import { FarmSummary } from "@/entities/farm-summary.entity";
 import { FarmTime } from "@/entities/farm-time.entity";
 import { PrinterAddressChange } from "@/entities/printer-address-change.entity";
@@ -63,6 +64,7 @@ import { PrinterIdentity } from "@/entities/printer-identity.entity";
 import { AddPrinterAddress1796400000022 } from "@/migrations/1796400000022-AddPrinterAddress";
 import { AddRepairsAndOrderChecks1796400000023 } from "@/migrations/1796400000023-AddRepairsAndOrderChecks";
 import { AddReminders1796400000024 } from "@/migrations/1796400000024-AddReminders";
+import { AddDaysOffAndSnooze1796400000025 } from "@/migrations/1796400000025-AddDaysOffAndSnooze";
 import { AddFarmTime1796400000021 } from "@/migrations/1796400000021-AddFarmTime";
 import { FarmAiQuestion } from "@/entities/farm-ai-question.entity";
 import { AddFarmAiQuestions1796400000019 } from "@/migrations/1796400000019-AddFarmAiQuestions";
@@ -110,6 +112,7 @@ export const AppDataSource = new DataSource({
     HeartfeltOrderRisk,
     FarmLiveSettings,
     FarmAlert,
+    FarmAlertSnooze,
     FarmSummary,
     FarmTime,
     PrinterAddressChange,
@@ -163,6 +166,7 @@ export const AppDataSource = new DataSource({
     AddPrinterAddress1796400000022,
     AddRepairsAndOrderChecks1796400000023,
     AddReminders1796400000024,
+    AddDaysOffAndSnooze1796400000025,
   ],
   subscribers: [],
 });

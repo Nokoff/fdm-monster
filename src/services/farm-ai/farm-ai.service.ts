@@ -15,6 +15,7 @@ import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { WeeklyReportService } from "@/services/farm/weekly-report.service";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
+import { hoursText } from "@/services/heartfelt/attended-hours";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
 import { riskLine } from "@/services/heartfelt/order-forecast";
 import {
@@ -242,11 +243,11 @@ export class FarmAiService {
     ]);
     return {
       now: `${when(now)} ${new Date(now).getFullYear()}`,
-      workingHours: `${hours.from}:00 to ${hours.to}:00, every day`,
+      workingHours: hoursText(hours, now),
       printers: printerFacts(printers, now),
       farmAlerts: open
         .filter((a) => a.printerId === null)
-        .map((a) => `${a.title}: ${a.detail}, since ${when(a.since)}`),
+        .map((a) => `${a.title}: ${a.detail}, since ${when(a.since)}${a.snooze ? " (snoozed)" : ""}`),
       printsReadyToStart: await this.farmAlertService.countWaiting(printers),
       ordersThatWillMissShipBy: forecast.workingPrinters
         ? forecast.orders.map(riskLine)

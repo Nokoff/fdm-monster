@@ -124,13 +124,13 @@ describe("orders at risk", () => {
 
   it("keeps the working hours in the settings, and uses new ones at once", async () => {
     const url = `${AppConstants.apiRoute}/farm/attended-hours`;
-    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 7, to: 21 });
+    expect((await app.request.get(url).expect(200)).body).toMatchObject({ from: 7, to: 21 });
     const forecast = app.container.resolve<OrderForecastService>(DITokens.orderForecastService);
     const before = await forecast.forecast();
     expect(await forecast.forecast()).toBe(before);
 
-    expect((await app.request.put(url).send({ from: 8, to: 24 }).expect(200)).body).toEqual({ from: 8, to: 24 });
-    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 8, to: 24 });
+    expect((await app.request.put(url).send({ from: 8, to: 24 }).expect(200)).body).toMatchObject({ from: 8, to: 24 });
+    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 8, to: 24, days: {}, daysOff: [] });
     expect(await forecast.forecast()).not.toBe(before);
 
     for (const bad of [
@@ -139,11 +139,22 @@ describe("orders at risk", () => {
       { from: 0, to: 25 },
       { from: 7.5, to: 20 },
       { from: 8 },
+      { from: 8, to: 20, days: { 7: null } },
+      { from: 8, to: 20, days: { 6: { from: 12, to: 9 } } },
+      { from: 8, to: 20, days: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, null])) },
+      { from: 8, to: 20, daysOff: ["2099-02-30"] },
     ]) {
       await app.request.put(url).send(bad).expect(400);
     }
-    expect((await app.request.get(url).expect(200)).body).toEqual({ from: 8, to: 24 });
-    await app.request.put(url).send({ from: 7, to: 21 }).expect(200);
+    expect((await app.request.get(url).expect(200)).body).toMatchObject({ from: 8, to: 24 });
+
+    const days = { 0: null, 6: { from: 9, to: 13 } };
+    const off = ["2099-12-25", "2020-01-01", "2099-01-15", "2099-01-15"];
+    const saved = (await app.request.put(url).send({ from: 7, to: 21, days, daysOff: off }).expect(200)).body;
+    expect(saved).toEqual({ from: 7, to: 21, days, daysOff: ["2099-01-15", "2099-12-25"] });
+    // An older page knows the daily hours only: the rest stays
+    expect((await app.request.put(url).send({ from: 7, to: 21 }).expect(200)).body).toEqual(saved);
+    await app.request.put(url).send({ from: 7, to: 21, days: {}, daysOff: [] }).expect(200);
     (forecast as any).cached = null;
   });
 

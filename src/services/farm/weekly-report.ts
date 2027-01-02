@@ -4,7 +4,7 @@
  */
 import type { FarmTime } from "@/entities/farm-time.entity";
 import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.service";
-import type { AttendedHours } from "@/services/heartfelt/attended-hours";
+import { type AttendedHours, hoursOn } from "@/services/heartfelt/attended-hours";
 import { shipDay } from "@/services/heartfelt/order-forecast";
 import { dayKey, LOST_LABELS, type LostCause } from "./farm-time";
 
@@ -18,12 +18,23 @@ export function weekStart(now: number, weeksAgo = 0) {
 /** Just after the morning summary, which is planned for the same moment */
 const AFTER_MORNING_MS = 60_000;
 
-/** When this week's report about the last one is due, if it still is: on Monday, while someone is there */
+/** Whether this is the first day of its week (from Monday) that someone is there */
+export function startsWeek(now: number, hours: AttendedHours) {
+  const monday = new Date(weekStart(now));
+  const today = new Date(now).getDate();
+  for (const d = monday; ; d.setDate(d.getDate() + 1)) {
+    if (d.getDate() === today) return hoursOn(now, hours) !== null;
+    if (hoursOn(d.getTime(), hours)) return false;
+  }
+}
+
+/** When this week's report about the last one is due, if it still is: on its first working day, while someone is there */
 export function weeklyDue(now: number, hours: AttendedHours): number | null {
   const d = new Date(now);
-  if (d.getDay() !== 1) return null;
-  const dueAt = new Date(now).setHours(hours.from, 0, 0, 0) + AFTER_MORNING_MS;
-  return now >= dueAt && d.getHours() < hours.to ? dueAt : null;
+  const day = hoursOn(now, hours);
+  if (!day || !startsWeek(now, hours)) return null;
+  const dueAt = new Date(now).setHours(day.from, 0, 0, 0) + AFTER_MORNING_MS;
+  return now >= dueAt && d.getHours() < day.to ? dueAt : null;
 }
 
 export interface LostTime {

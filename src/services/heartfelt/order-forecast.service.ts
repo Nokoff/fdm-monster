@@ -16,6 +16,7 @@ import {
   type OrderRisk,
   plannedPrints,
 } from "./order-forecast";
+import { isoDay } from "./attended-hours";
 import { UNKNOWN_PRINT_SECONDS } from "./printer-suggestion";
 import { type WeekAhead, weekAhead, type WhatIf, whatIf, type WhatIfInput } from "./week-ahead";
 import { NotFoundException } from "@/exceptions/runtime.exceptions";
@@ -50,15 +51,22 @@ export class OrderForecastService {
 
   /** Set under Settings > Working hours */
   async attendedHours(): Promise<AttendedHours> {
-    const { attendedFrom, attendedTo } = await this.settings();
-    return { from: attendedFrom, to: attendedTo };
+    const { attendedFrom, attendedTo, attendedDays, daysOff } = await this.settings();
+    return { from: attendedFrom, to: attendedTo, days: attendedDays ?? {}, daysOff: daysOff ?? [] };
   }
 
-  async setAttendedHours({ from, to }: AttendedHours): Promise<AttendedHours> {
-    await this.settingsRepository.save({ ...(await this.settings()), attendedFrom: from, attendedTo: to });
+  /** `days` and `daysOff` stay as they are when left out. Days off that are over are dropped. */
+  async setAttendedHours({ from, to, days, daysOff }: AttendedHours): Promise<AttendedHours> {
+    await this.settingsRepository.save({
+      ...(await this.settings()),
+      attendedFrom: from,
+      attendedTo: to,
+      ...(days && { attendedDays: days }),
+      ...(daysOff && { daysOff: [...new Set(daysOff)].filter((day) => day >= isoDay(new Date())).sort() }),
+    });
     // The next forecast already goes by the new hours
     this.cached = null;
-    return { from, to };
+    return this.attendedHours();
   }
 
   private async settings(): Promise<FarmLiveSettings> {

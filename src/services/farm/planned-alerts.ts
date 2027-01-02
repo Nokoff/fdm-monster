@@ -71,6 +71,40 @@ export function spoolAlerts(
   );
 }
 
+const FILE_CHECK = ":file-check:";
+export const isFileCheckId = (id: string) => id.startsWith("order:") && id.includes(FILE_CHECK);
+
+/** Units that can be printed now with a file that does not look right (file-check.ts). A new version is a new alert. */
+export function fileCheckAlerts(orders: HeartfeltOrderDto[]): FarmAlertItem[] {
+  return orders
+    .filter((o) => o.status === "paid")
+    .flatMap((o) =>
+      o.units.flatMap((u): FarmAlertItem[] => {
+        const problems = (u.warnings ?? []).filter((w) => w.code === "file_check").map((w) => w.message);
+        // A failed print stays at Printing on the website: it needs printing again
+        const waits =
+          (u.stage === "ready_for_print" && u.printStatus !== "printing") ||
+          (u.stage === "printing" && u.printStatus === "failed");
+        if (u.removed || !waits || !problems.length) return [];
+        return [
+          {
+            id: `order:${o.id}${FILE_CHECK}${u.ref}:v${u.fileVersion ?? 0}`,
+            severity: "warning",
+            kind: "workflow",
+            printerId: null,
+            printerName: "Orders",
+            orderNumber: o.number,
+            unit: u.ref.replace(/^ORD-\d+-/, "#"),
+            title: `${u.ref}: check its print file`,
+            detail: problems.join(". "),
+            action: "Look at the file before it prints. Is it right? Snooze this until it clears",
+            url: null,
+          },
+        ];
+      }),
+    );
+}
+
 const REPRINT = ":reprint:";
 export const isReprintId = (id: string) => id.startsWith("order:") && id.includes(REPRINT);
 
