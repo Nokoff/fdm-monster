@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const NotificationEvent = {
   PrintStarted: "print.started",
+  FirstLayers: "print.first_layers",
   PrintCompleted: "print.completed",
   PrintFailed: "print.failed",
   PrintCancelled: "print.cancelled",
@@ -40,6 +41,7 @@ export const notificationEventKeys = Object.values(NotificationEvent) as [
 export type PrinterEventKey = Exclude<NotificationEventKey, FarmEventKey>;
 
 export const defaultNotificationEvents: NotificationEventKey[] = [
+  NotificationEvent.FirstLayers,
   NotificationEvent.PrintCompleted,
   NotificationEvent.PrintFailed,
   NotificationEvent.PrintCancelled,

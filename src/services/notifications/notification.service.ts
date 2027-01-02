@@ -49,6 +49,16 @@ export interface DeliveryResult {
   error?: string;
 }
 
+interface PrintDetails {
+  jobId?: number;
+  fileName?: string;
+  durationSeconds?: number;
+  reason?: string;
+  stopped?: boolean;
+  layer?: number;
+  totalLayers?: number;
+}
+
 function formatDuration(seconds?: number): string | null {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return null;
   // Rounded before splitting, so 1:59:40 reads "2h 0m" and not "1h 60m"
@@ -218,11 +228,7 @@ export class NotificationService {
     return this.deliver(channel, message);
   }
 
-  async dispatch(
-    event: PrinterEventKey,
-    printerId: number,
-    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string; stopped?: boolean },
-  ): Promise<DeliveryResult[]> {
+  async dispatch(event: PrinterEventKey, printerId: number, details: PrintDetails): Promise<DeliveryResult[]> {
     const channels = (await this.repository.findBy({ enabled: true })).filter((c) => (c.events ?? []).includes(event));
     if (!channels.length) return [];
 
@@ -234,6 +240,11 @@ export class NotificationService {
       channels.some((c) => c.attachSnapshot && c.type !== NotificationChannelType.Whatsapp);
     if (wantsSnapshot) {
       message.image = await this.snapshotForPrinter(printerId);
+      if (event === NotificationEvent.FirstLayers && !message.image) {
+        // Here the picture is the message: one more try
+        message.image = await this.snapshotForPrinter(printerId);
+        if (!message.image) message.body += "\nNo camera picture: have a look at the printer.";
+      }
     }
 
     return Promise.all(
@@ -270,7 +281,7 @@ export class NotificationService {
     event: PrinterEventKey,
     printerId: number,
     printerName: string,
-    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string; stopped?: boolean },
+    details: PrintDetails,
   ): NotificationMessage {
     const file = details.fileName ? details.fileName.split("/").pop() : "unknown file";
     const duration = formatDuration(details.durationSeconds);
@@ -278,6 +289,19 @@ export class NotificationService {
     switch (event) {
       case NotificationEvent.PrintStarted:
         return { ...common, title: `▶️ ${printerName} started printing`, body: file!, tags: ["arrow_forward"] };
+      case NotificationEvent.FirstLayers: {
+        const of = details.totalLayers ? ` of ${details.totalLayers}` : "";
+        const now = details.layer
+          ? `Now on layer ${details.layer}${of}.`
+          : "The printer does not say which layer it is on.";
+        return {
+          ...common,
+          title: `👀 ${printerName}: check the first layers`,
+          body: `${file}\n${now} Does it look right? If not, stop it now.`,
+          tags: ["eyes"],
+          offer: "check",
+        };
+      }
       case NotificationEvent.PrintCompleted:
         return {
           ...common,
@@ -343,11 +367,7 @@ export class NotificationService {
     }
   }
 
-  private dispatchSafe(
-    event: PrinterEventKey,
-    printerId: number,
-    details: Parameters<NotificationService["dispatch"]>[2],
-  ) {
+  private dispatchSafe(event: PrinterEventKey, printerId: number, details: PrintDetails) {
     this.dispatch(event, printerId, details).catch((e) =>
       this.logger.error(`Notification dispatch for ${event} failed: ${(e as Error).message}`),
     );

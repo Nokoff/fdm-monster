@@ -10,7 +10,7 @@ export interface NotificationMessage {
   /** Good news: no sound */
   quiet?: boolean;
   /** What can be done about it on the printer's page in the app */
-  offer?: "resume" | "bed";
+  offer?: "resume" | "bed" | "check";
   /** A button that opens the app, for channels that know its address */
   link?: { label: string; url: string };
   image?: Buffer;
@@ -42,7 +42,9 @@ export function linkFor(appUrl: string | undefined, m: NotificationMessage): Not
   const base = appUrl?.replace(/\/+$/, "");
   if (!base) return undefined;
   if (!m.printerId) return { label: "Open Live", url: `${base}/live` };
-  const label = { resume: "Resume", bed: "Bed is clear", look: "Open printer" }[m.offer ?? "look"];
+  const label = { resume: "Resume", bed: "Bed is clear", check: "Check or stop", look: "Open printer" }[
+    m.offer ?? "look"
+  ];
   return { label, url: `${base}/live/printer/${m.printerId}` };
 }
 

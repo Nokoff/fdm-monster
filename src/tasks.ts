@@ -34,6 +34,8 @@ export class ServerTasks {
     registerTask(DITokens.heartfeltSyncTask, TaskPresets.PERIODIC, 20 * 1000, false),
     // Farm fork: tell someone when a printer drops offline mid-print, checked every 10 seconds
     registerTask(DITokens.offlineWatchTask, TaskPresets.PERIODIC, 10 * 1000, false),
+    // Farm fork: send a camera picture once the first two layers of a print are down, checked every 10 seconds
+    registerTask(DITokens.firstLayersTask, TaskPresets.PERIODIC, 10 * 1000, false),
     // Farm fork: record and report orders that will miss their ship-by date, checked every minute
     registerTask(DITokens.orderRiskTask, TaskPresets.PERIODIC, 60 * 1000, false),
     // Farm fork: say whether a new order can make its ship-by date, checked every minute

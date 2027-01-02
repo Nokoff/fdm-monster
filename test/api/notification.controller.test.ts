@@ -67,6 +67,7 @@ describe(NotificationController.name, () => {
     const res = await request.get(`${base}/events`);
     expect(res.body).toEqual([
       "print.started",
+      "print.first_layers",
       "print.completed",
       "print.failed",
       "print.cancelled",
@@ -148,6 +149,7 @@ describe(NotificationController.name, () => {
     expect(created.statusCode).toBe(200);
     expect(created.body.config.botToken).toBe("••••OKEN");
     expect(created.body.events).toEqual([
+      "print.first_layers",
       "print.completed",
       "print.failed",
       "print.cancelled",
@@ -259,6 +261,44 @@ describe(NotificationController.name, () => {
       snapshotSpy.mockRestore();
       findSpy.mockRestore();
       for (const c of [ntfy, hook, muted]) await request.delete(`${base}/channels/${c.body.id}`);
+    }
+  });
+
+  it("sends the first layers with a picture, tries the camera twice, and says so without one", async () => {
+    const { body } = await request.post(`${base}/channels`).send({
+      name: "hook",
+      type: "webhook",
+      config: { url: capture.url + "/hook", appUrl: "http://192.168.0.5:4000" },
+    });
+    expect(body.events).toContain("print.first_layers");
+    const snapshot = vi
+      .spyOn(hub, "snapshot")
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValueOnce(fakeJpeg(7, 100))
+      .mockRejectedValue(new Error("busy"));
+    const find = vi
+      .spyOn((notificationService as any).cameraRepository, "findOneBy")
+      .mockResolvedValue({ id: 99, printerId: 5, sourceType: "bambu" });
+    try {
+      capture.requests.length = 0;
+      const send = () =>
+        notificationService.dispatch("print.first_layers", 5, { fileName: "cube.gcode", layer: 3, totalLayers: 80 });
+      await send();
+      await send();
+      const [withPicture, without] = capture.requests.map((r) => JSON.parse(r.body.toString()));
+      expect(withPicture).toMatchObject({
+        event: "print.first_layers",
+        message: "cube.gcode\nNow on layer 3 of 80. Does it look right? If not, stop it now.",
+        link: { label: "Check or stop", url: "http://192.168.0.5:4000/live/printer/5" },
+        snapshotJpegBase64: fakeJpeg(7, 100).toString("base64"),
+      });
+      expect(without.snapshotJpegBase64).toBeNull();
+      expect(without.message).toContain("No camera picture");
+      expect(snapshot).toHaveBeenCalledTimes(4);
+    } finally {
+      snapshot.mockRestore();
+      find.mockRestore();
+      await request.delete(`${base}/channels/${body.id}`);
     }
   });
 });

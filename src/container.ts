@@ -73,6 +73,7 @@ import { PrinterAddressService } from "./services/farm/printer-address.service";
 import { FarmCareTask } from "./tasks/farm-care.task";
 import { FarmRepairService } from "./services/farm/farm-repair.service";
 import { NewOrderTask } from "./tasks/new-order.task";
+import { FirstLayersTask } from "./tasks/first-layers.task";
 import { WeeklyReportService } from "./services/farm/weekly-report.service";
 import { FarmRoundService } from "./services/farm/farm-round.service";
 import { FarmSummaryService } from "./services/farm/farm-summary.service";
@@ -168,6 +169,7 @@ export function configureContainer() {
     [di.farmCareTask]: asClass(FarmCareTask).singleton(),
     [di.farmRepairService]: asClass(FarmRepairService).singleton(),
     [di.newOrderTask]: asClass(NewOrderTask).singleton(),
+    [di.firstLayersTask]: asClass(FirstLayersTask).singleton(),
     [di.weeklyReportService]: asClass(WeeklyReportService).singleton(),
     [di.farmRoundService]: asClass(FarmRoundService).singleton(),
     [di.farmSummaryService]: asClass(FarmSummaryService).singleton(),
