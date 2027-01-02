@@ -10,6 +10,7 @@ export const NotificationEvent = {
   OrdersAtRisk: "orders.at_risk",
   FilesDue: "orders.file_due",
   Reprint: "orders.reprint",
+  NewOrder: "orders.new",
   LowUse: "farm.low_use",
   SilentFailure: "farm.silent_failure",
   MorningSummary: "farm.morning",
@@ -27,6 +28,7 @@ export type FarmEventKey = (typeof NotificationEvent)[
   | "EveningSummary"
   | "FilesDue"
   | "Reprint"
+  | "NewOrder"
   | "WeeklyReport"
   | "BestRound"];
 export type NotificationEventKey = (typeof NotificationEvent)[keyof typeof NotificationEvent];
@@ -46,6 +48,7 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.OrdersAtRisk,
   NotificationEvent.FilesDue,
   NotificationEvent.Reprint,
+  NotificationEvent.NewOrder,
   NotificationEvent.LowUse,
   NotificationEvent.SilentFailure,
   NotificationEvent.MorningSummary,
@@ -85,7 +88,11 @@ const httpUrl = z
   .url()
   .refine((v) => /^https?:\/\//i.test(v), "must be an http(s) URL");
 
+/** This app's address as the phone reaches it: messages then get a button that opens it */
+const appUrl = httpUrl.optional();
+
 const telegramConfig = z.object({
+  appUrl,
   // A masked value ("••••abcd") is accepted on update and means "keep the stored token"
   botToken: z.string().trim().min(1, "botToken is required"),
   chatId: z.string().trim().min(1, "chatId is required"),
@@ -93,6 +100,7 @@ const telegramConfig = z.object({
 });
 
 const ntfyConfig = z.object({
+  appUrl,
   serverUrl: httpUrl.default("https://ntfy.sh"),
   topic: z
     .string()
@@ -102,6 +110,7 @@ const ntfyConfig = z.object({
 });
 
 const webhookConfig = z.object({
+  appUrl,
   url: httpUrl,
   secret: z.string().trim().optional(),
 });

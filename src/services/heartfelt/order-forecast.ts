@@ -213,6 +213,7 @@ export function fileDeadlines(
   hours: AttendedHours,
   now: number,
   late: Set<string>,
+  leadMs = FILE_LEAD_MS,
 ): FileDeadline[] {
   const { queued, fits, freeFrom, play } = planner(orders, printers, hours, now);
   const rank = new Map(queued.map(({ unit }, i) => [unit.ref, i]));
@@ -250,7 +251,7 @@ export function fileDeadlines(
       let readyBy = now;
       // On the clock's half hours, so the time told does not creep along
       for (let at = now; inTime(units, at, deadline); at = (Math.floor(at / FILE_STEP_MS) + 1) * FILE_STEP_MS) {
-        if (at - now > FILE_LEAD_MS) return [];
+        if (at - now > leadMs) return [];
         readyBy = at;
       }
       const { orderId, orderNumber, express, shipBy } = order;
@@ -266,6 +267,101 @@ export function fileDeadlines(
       ];
     })
     .sort((a, b) => a.readyBy.localeCompare(b.readyBy) || a.orderNumber.localeCompare(b.orderNumber));
+}
+
+/** Whether an order that just came in can make its ship-by date */
+export interface NewOrderCheck {
+  orderId: string;
+  orderNumber: string;
+  express: boolean;
+  shipBy: string;
+  inTime: boolean;
+  /** When its last unit should be printed, ISO; null when nobody can tell */
+  expectedAt: string | null;
+  /** Why it will not make it */
+  reason: string | null;
+  /** Until when its files and approvals can come, ISO; null when they are there, or can wait another two weeks */
+  readyBy: string | null;
+  /** Orders that were in time without the new ones; given with the first new order only */
+  makesLate: string[];
+}
+
+const NEW_ORDER_LEAD_MS = 14 * 24 * 3600_000;
+
+/** Plays the queue with and without the new orders. Those without a ship-by date or anything to print are left out. */
+export function checkNewOrders(
+  orders: ForecastOrder[],
+  newIds: string[],
+  printers: SuggestionPrinter[],
+  hours: AttendedHours,
+  now: number,
+): NewOrderCheck[] {
+  const isNew = (orderId: string) => newIds.includes(orderId);
+  const risks = forecastRisks(orders, printers, hours, now);
+  const before = new Set(
+    forecastRisks(
+      orders.filter((o) => !isNew(o.orderId)),
+      printers,
+      hours,
+      now,
+    ).map((r) => r.orderId),
+  );
+  const makesLate = risks.filter((r) => !isNew(r.orderId) && !before.has(r.orderId)).map((r) => r.orderNumber);
+  const late = new Set(risks.map((r) => r.orderId));
+  const { fits, play } = planner(orders, printers, hours, now);
+
+  const checks = orders.flatMap((order): NewOrderCheck[] => {
+    if (!isNew(order.orderId) || shipDay(order.shipBy) === null || !order.units.length) return [];
+    const { orderId, orderNumber, express } = order;
+    const base = { orderId, orderNumber, express, shipBy: order.shipBy!, makesLate };
+    const risk = risks.find((r) => r.orderId === orderId);
+    // The forecast only reports this when it gets urgent
+    const stuck = order.units.find((u) => !u.printing && !fits.get(u.ref)!.length);
+    if (risk || stuck) {
+      const reason = risk?.reason ?? reasonText("no_printer", stuck!);
+      return [{ ...base, inTime: false, expectedAt: risk?.expectedAt ?? null, reason, readyBy: null }];
+    }
+    const placed = play((o, u) => u.ready || o === order);
+    const ends = order.units.map((u) => (u.printing ? u.printing.endsAt : placed.get(u.ref)!.end));
+    const [deadline] = order.units.some((u) => !u.ready && !u.printing)
+      ? fileDeadlines(orders, printers, hours, now, late, NEW_ORDER_LEAD_MS).filter((d) => d.orderId === orderId)
+      : [];
+    return [
+      {
+        ...base,
+        inTime: true,
+        expectedAt: ends.includes(null) ? null : new Date(Math.max(...(ends as number[]))).toISOString(),
+        reason: null,
+        readyBy: deadline?.readyBy ?? null,
+      },
+    ];
+  });
+  // Nobody can tell which of several did it: said once
+  return checks.map((c, i) => (i ? { ...c, makesLate: [] } : c));
+}
+
+const dayAndTime = (iso: string) =>
+  new Date(iso).toLocaleString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+/** "#0012 can make Wed 7 Jan: printed about Mon 5 Jan, 14:00 when its files come now, files needed by …" */
+export function newOrderText(c: NewOrderCheck, now: number): string {
+  const makesLate = c.makesLate.length
+    ? `. Because of the new work ${c.makesLate.map((n) => `#${n}`).join(", ")} will be late`
+    : "";
+  if (!c.inTime) return `${riskLine({ ...c, reason: c.reason! })}${makesLate}`;
+  const name = `#${c.orderNumber}${c.express ? " (express)" : ""}`;
+  const at = c.expectedAt ? `: could be printed by ${dayAndTime(c.expectedAt)}` : "";
+  // Within the next half hour: the forecast's first step
+  const soon =
+    c.readyBy && Date.parse(c.readyBy) - now < FILE_STEP_MS ? "now" : c.readyBy && `by ${dayAndTime(c.readyBy)}`;
+  const files = soon ? `. Its files must be ready ${soon}` : "";
+  return `${name} can make its ship-by date, ${shipByLabel(c.shipBy)}${at}${files}${makesLate}`;
 }
 
 /** Where and when each ready unit prints at the current pace (forecastRisks). Unit ref -> its print. */

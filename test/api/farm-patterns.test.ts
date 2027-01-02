@@ -4,6 +4,7 @@ import { createTestPrinter } from "./test-data/create-printer";
 import { AppConstants } from "@/server.constants";
 import { DITokens } from "@/container.tokens";
 import { FarmAlert } from "@/entities/farm-alert.entity";
+import type { FarmRepair } from "@/entities/farm-repair.entity";
 import { PrintJob } from "@/entities/print-job.entity";
 import type { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import type { FarmSummaryService } from "@/services/farm/farm-summary.service";
@@ -77,6 +78,46 @@ describe("farm patterns", () => {
       }),
     );
     expect(await service.list(now)).toMatchObject([{ times: 3, minutesLost: 90, trend: "worse" }]);
+  });
+
+  it("drops a repaired problem until it comes back, and tells how the repair turned out", async () => {
+    const repairs = `${AppConstants.apiRoute}/farm/repairs`;
+    for (const d of [1, 2, 3, 4]) await fault(Date.now() - d * DAY);
+    const [pattern] = (await app.request.get(url).expect(200)).body.patterns;
+    await app.request.post(repairs).send({ fix: "x" }).expect(400);
+    await app.request.post(repairs).send({ fix: "x", patternId: "nothing" }).expect(400);
+    const { id } = (
+      await app.request.post(repairs).send({ patternId: pattern.id, fix: "New heater cartridge" }).expect(200)
+    ).body;
+    await app.request.post(repairs).send({ printerId, fix: "Greased the rails" }).expect(200);
+
+    expect((await app.request.get(url).expect(200)).body.patterns).toEqual([]);
+    const list = async () => (await app.request.get(repairs).expect(200)).body.repairs;
+    expect(await list()).toMatchObject([
+      { fix: "Greased the rails", printerId, problem: null, outcome: null },
+      {
+        fix: "New heater cartridge",
+        problem: pattern.title,
+        outcome: "quiet",
+        outcomeText: "Not seen again yet today (0 prints), was 4 in 14 days",
+      },
+    ]);
+
+    // Done two days ago, and it happened once since
+    const rows = (service as any).repairs as Repository<FarmRepair>;
+    await rows.update(id, { doneAt: new Date(Date.now() - 2.5 * DAY) });
+    service.forget();
+    const [back] = (await app.request.get(url).expect(200)).body.patterns;
+    expect(back).toMatchObject({ id: pattern.id, repair: { times: 2 } });
+    expect(back.detail).toMatch(/\. 2 times since the repair on \d+ \w+$/);
+    expect((await list()).find((r: any) => r.id === id)).toMatchObject({
+      outcome: "back",
+      outcomeText: "Came back: 2 times in 2 days (0 prints), was 4 in 14 days",
+    });
+
+    for (const r of await list()) await app.request.delete(`${repairs}/${r.id}`).expect(204);
+    await app.request.delete(`${repairs}/${id}`).expect(404);
+    expect((await app.request.get(url).expect(200)).body.patterns).toHaveLength(1);
   });
 
   it("tries again after an error instead of keeping it", async () => {

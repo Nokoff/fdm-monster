@@ -57,8 +57,11 @@ import { FarmAlert } from "@/entities/farm-alert.entity";
 import { FarmSummary } from "@/entities/farm-summary.entity";
 import { FarmTime } from "@/entities/farm-time.entity";
 import { PrinterAddressChange } from "@/entities/printer-address-change.entity";
+import { FarmRepair } from "@/entities/farm-repair.entity";
+import { HeartfeltOrderCheck } from "@/entities/heartfelt-order-check.entity";
 import { PrinterIdentity } from "@/entities/printer-identity.entity";
 import { AddPrinterAddress1796400000022 } from "@/migrations/1796400000022-AddPrinterAddress";
+import { AddRepairsAndOrderChecks1796400000023 } from "@/migrations/1796400000023-AddRepairsAndOrderChecks";
 import { AddFarmTime1796400000021 } from "@/migrations/1796400000021-AddFarmTime";
 import { FarmAiQuestion } from "@/entities/farm-ai-question.entity";
 import { AddFarmAiQuestions1796400000019 } from "@/migrations/1796400000019-AddFarmAiQuestions";
@@ -110,6 +113,8 @@ export const AppDataSource = new DataSource({
     FarmTime,
     PrinterAddressChange,
     PrinterIdentity,
+    FarmRepair,
+    HeartfeltOrderCheck,
     FarmAiQuestion,
     FarmCall,
   ],
@@ -155,6 +160,7 @@ export const AppDataSource = new DataSource({
     AddFarmCalls1796400000020,
     AddFarmTime1796400000021,
     AddPrinterAddress1796400000022,
+    AddRepairsAndOrderChecks1796400000023,
   ],
   subscribers: [],
 });

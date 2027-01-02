@@ -27,7 +27,10 @@ import {
   secretConfigKeys,
 } from "./notification.constants";
 import { CallSkippedError, WhatsappCallService } from "./whatsapp-call.service";
-import { defaultSenders, type NotificationMessage, type NotificationSender } from "./notification-senders";
+import { defaultSenders, linkFor, type NotificationMessage, type NotificationSender } from "./notification-senders";
+
+/** Goes with printer.offline: not an event to pick by itself. A webhook can tell the two apart. */
+const PRINTER_BACK = "printer.back";
 
 export interface NotificationChannelDto {
   id: number;
@@ -121,7 +124,12 @@ export class NotificationService {
     if (e.state !== "paused" && !stopped) return;
     const send = () => {
       this.pendingPauses.delete(e.printerId);
-      this.dispatchSafe(NotificationEvent.PrintPaused, e.printerId, { fileName: e.fileName, reason: e.reason });
+      this.dispatchSafe(NotificationEvent.PrintPaused, e.printerId, {
+        fileName: e.fileName,
+        reason: e.reason,
+        // One whose Klipper shut down has nothing to resume
+        stopped,
+      });
     };
     const timer = setTimeout(send, this.pauseHoldMs);
     timer.unref();
@@ -213,7 +221,7 @@ export class NotificationService {
   async dispatch(
     event: PrinterEventKey,
     printerId: number,
-    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string },
+    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string; stopped?: boolean },
   ): Promise<DeliveryResult[]> {
     const channels = (await this.repository.findBy({ enabled: true })).filter((c) => (c.events ?? []).includes(event));
     if (!channels.length) return [];
@@ -238,6 +246,20 @@ export class NotificationService {
     return (await this.repository.findBy({ enabled: true })).some((c) => (c.events ?? []).includes(event));
   }
 
+  /** A printer that went offline during a print is back: to the channels that were told it was away */
+  async dispatchBack(
+    printerId: number,
+    message: Pick<NotificationMessage, "title" | "body" | "quiet" | "offer">,
+  ): Promise<DeliveryResult[]> {
+    const channels = (await this.repository.findBy({ enabled: true })).filter(
+      // Not worth a phone call
+      (c) => c.type !== NotificationChannelType.Whatsapp && (c.events ?? []).includes(NotificationEvent.PrinterOffline),
+    );
+    const printerName = await this.printerCache.getNameAsync(printerId).catch(() => `Printer ${printerId}`);
+    const full = { ...message, event: PRINTER_BACK, tags: ["satellite"], printerId, printerName };
+    return Promise.all(channels.map((c) => this.deliver(c, full)));
+  }
+
   /** A message about the farm's work, without a printer or picture. Empty when no channel wants the event. */
   async announce(event: FarmEventKey, message: Omit<NotificationMessage, "event">): Promise<DeliveryResult[]> {
     const channels = (await this.repository.findBy({ enabled: true })).filter((c) => (c.events ?? []).includes(event));
@@ -248,7 +270,7 @@ export class NotificationService {
     event: PrinterEventKey,
     printerId: number,
     printerName: string,
-    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string },
+    details: { jobId?: number; fileName?: string; durationSeconds?: number; reason?: string; stopped?: boolean },
   ): NotificationMessage {
     const file = details.fileName ? details.fileName.split("/").pop() : "unknown file";
     const duration = formatDuration(details.durationSeconds);
@@ -262,6 +284,7 @@ export class NotificationService {
           title: `✅ ${printerName} finished`,
           body: `${file}${duration ? `\nPrint time: ${duration}` : ""}\nClear the bed to start the next job.`,
           tags: ["white_check_mark"],
+          offer: "bed",
         };
       case NotificationEvent.PrintFailed:
         return {
@@ -270,9 +293,16 @@ export class NotificationService {
           body: `${file}\nReason: ${details.reason ?? "unknown"}`,
           tags: ["x", "warning"],
           urgent: true,
+          offer: "bed",
         };
       case NotificationEvent.PrintCancelled:
-        return { ...common, title: `⏹️ ${printerName} print cancelled`, body: file!, tags: ["stop_button"] };
+        return {
+          ...common,
+          title: `⏹️ ${printerName} print cancelled`,
+          body: file!,
+          tags: ["stop_button"],
+          offer: "bed",
+        };
       case NotificationEvent.PrintPaused:
         return {
           ...common,
@@ -280,6 +310,7 @@ export class NotificationService {
           body: `${file}\nPaused${details.reason ? `: ${details.reason}` : ""}`,
           tags: ["pause_button", "warning"],
           urgent: true,
+          offer: details.stopped ? undefined : "resume",
         };
       case NotificationEvent.PrinterOffline:
         return {
@@ -298,7 +329,7 @@ export class NotificationService {
     if (!sender && !call) return { channelId: channel.id, ok: false, error: `Unknown channel type ${channel.type}` };
     try {
       if (call) await this.whatsappCallService.call(channel, message);
-      else await sender.send(channel.config ?? {}, message);
+      else await sender.send(channel.config ?? {}, { ...message, link: linkFor(channel.config?.appUrl, message) });
       return { channelId: channel.id, ok: true };
     } catch (e) {
       const error = (e as Error).message;

@@ -7,6 +7,12 @@ export interface NotificationMessage {
   /** ntfy tags / emoji shortcodes */
   tags?: string[];
   urgent?: boolean;
+  /** Good news: no sound */
+  quiet?: boolean;
+  /** What can be done about it on the printer's page in the app */
+  offer?: "resume" | "bed";
+  /** A button that opens the app, for channels that know its address */
+  link?: { label: string; url: string };
   image?: Buffer;
   printerId?: number;
   printerName?: string;
@@ -19,6 +25,8 @@ export interface NotificationSender {
 }
 
 const REQUEST_TIMEOUT_MS = 15000;
+/** Telegram's limit for the text with a picture */
+const MAX_CAPTION = 1024;
 
 export class NotificationDeliveryError extends Error {}
 
@@ -29,34 +37,63 @@ export async function ensureOk(res: Response, what: string) {
   }
 }
 
+/** Where a message's button goes: the printer's own page, or Live. Nothing happens until someone presses there. */
+export function linkFor(appUrl: string | undefined, m: NotificationMessage): NotificationMessage["link"] {
+  const base = appUrl?.replace(/\/+$/, "");
+  if (!base) return undefined;
+  if (!m.printerId) return { label: "Open Live", url: `${base}/live` };
+  const label = { resume: "Resume", bed: "Bed is clear", look: "Open printer" }[m.offer ?? "look"];
+  return { label, url: `${base}/live/printer/${m.printerId}` };
+}
+
 /** Telegram Bot API: sendPhoto with caption when a snapshot is available, otherwise sendMessage. */
 export class TelegramSender implements NotificationSender {
   async send(config: Record<string, string>, message: NotificationMessage) {
     const base = (config.apiBase || "https://api.telegram.org").replace(/\/+$/, "");
     const url = (method: string) => `${base}/bot${config.botToken}/${method}`;
     const text = `${message.title}\n${message.body}`;
+    const { link } = message;
+    if (link) {
+      const reply_markup = { inline_keyboard: [[{ text: link.label, url: link.url }]] };
+      const res = await this.post(url, config.chatId, text, message, reply_markup);
+      // Telegram refuses some addresses as a button (a name without a dot, for one): the message matters more
+      if (res.status !== 400) return ensureOk(res, "Telegram");
+    }
+    const plain = link
+      ? `${text.slice(0, (message.image ? MAX_CAPTION : 4096) - link.url.length - 1)}\n${link.url}`
+      : text;
+    await ensureOk(await this.post(url, config.chatId, plain, message), "Telegram");
+  }
 
+  private post(
+    url: (method: string) => string,
+    chatId: string,
+    text: string,
+    message: NotificationMessage,
+    reply_markup?: object,
+  ) {
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     if (message.image) {
       const form = new FormData();
-      form.append("chat_id", config.chatId);
-      form.append("caption", text.slice(0, 1024));
+      form.append("chat_id", chatId);
+      form.append("caption", text.slice(0, MAX_CAPTION));
+      if (message.quiet) form.append("disable_notification", "true");
+      if (reply_markup) form.append("reply_markup", JSON.stringify(reply_markup));
       form.append("photo", new Blob([new Uint8Array(message.image)], { type: "image/jpeg" }), "snapshot.jpg");
-      const res = await fetch(url("sendPhoto"), {
-        method: "POST",
-        body: form,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      await ensureOk(res, "Telegram sendPhoto");
-      return;
+      return fetch(url("sendPhoto"), { method: "POST", body: form, signal });
     }
-
-    const res = await fetch(url("sendMessage"), {
+    return fetch(url("sendMessage"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: config.chatId, text: text.slice(0, 4096), disable_web_page_preview: true }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: text.slice(0, 4096),
+        disable_web_page_preview: true,
+        ...(message.quiet ? { disable_notification: true } : {}),
+        ...(reply_markup ? { reply_markup } : {}),
+      }),
+      signal,
     });
-    await ensureOk(res, "Telegram sendMessage");
   }
 }
 
@@ -72,7 +109,8 @@ export class NtfySender implements NotificationSender {
   async send(config: Record<string, string>, message: NotificationMessage) {
     const server = (config.serverUrl || "https://ntfy.sh").replace(/\/+$/, "");
     const auth: Record<string, string> = config.accessToken ? { Authorization: `Bearer ${config.accessToken}` } : {};
-    const priority = message.urgent ? 4 : 3;
+    const priority = message.urgent ? 4 : message.quiet ? 2 : 3;
+    const { link } = message;
 
     if (message.image) {
       const res = await fetch(`${server}/${encodeURIComponent(config.topic)}`, {
@@ -84,6 +122,7 @@ export class NtfySender implements NotificationSender {
           Message: encodeHeaderValue(message.body.replace(/\n/g, "\\n")),
           Priority: String(priority),
           ...(message.tags?.length ? { Tags: message.tags.join(",") } : {}),
+          ...(link ? { Click: link.url, Actions: `view, ${link.label}, "${link.url}"` } : {}),
         },
         body: new Uint8Array(message.image),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -101,6 +140,7 @@ export class NtfySender implements NotificationSender {
         message: message.body,
         tags: message.tags ?? [],
         priority,
+        ...(link ? { click: link.url, actions: [{ action: "view", label: link.label, url: link.url }] } : {}),
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -119,6 +159,7 @@ export class WebhookSender implements NotificationSender {
       printerName: message.printerName ?? null,
       jobId: message.jobId ?? null,
       fileName: message.fileName ?? null,
+      link: message.link ?? null,
       snapshotJpegBase64: message.image ? message.image.toString("base64") : null,
       sentAt: new Date().toISOString(),
     });

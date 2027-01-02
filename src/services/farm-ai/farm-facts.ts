@@ -9,7 +9,9 @@ import type { OpenFarmAlert } from "@/services/farm/farm-alert.service";
 import type { FarmPattern } from "@/services/farm/farm-patterns";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import type { WeekFigures } from "@/services/farm/weekly-report";
+import type { FarmRepairDto } from "@/services/farm/farm-repair.service";
 import type { DayPlan } from "@/services/heartfelt/day-plan";
+import type { FilamentNeed } from "@/services/heartfelt/filament-need";
 import { type HeartfeltOrderDto, PRINTED_STAGES, stageLabel } from "@/services/heartfelt/heartfelt-sync.service";
 import type { NextPrintSuggestion } from "@/services/heartfelt/printer-suggestion";
 
@@ -205,6 +207,30 @@ export function patternFacts(patterns: FarmPattern[]) {
     trend: p.trend ?? "not known",
     check: p.check,
   }));
+}
+
+/** Repairs and how they turned out. What was typed about them is a note, so it is left out. */
+export function repairFacts(repairs: FarmRepairDto[]) {
+  return repairs.map((r) => ({
+    printer: r.printerName ?? undefined,
+    done: when(r.doneAt),
+    for: r.problem ?? "other work",
+    outcome: r.outcomeText ?? undefined,
+  }));
+}
+
+export function filamentFacts(need: FilamentNeed) {
+  return {
+    filaments: need.filaments.map((f) => ({
+      filament: [f.paletteName ?? f.color, f.type].filter(Boolean).join(" "),
+      gramsNeeded: f.grams,
+      units: f.units,
+      unitsNotInTheGrams: f.unitsWithoutGrams || undefined,
+      gramsLeftOnLoadedSpools: f.loadedGrams ?? "not known",
+    })),
+    unitsWithUnknownColours: need.unitsUnknown || undefined,
+    stockOnTheShelf: "not known to the farm",
+  };
 }
 
 const MAX_ALERT_ROWS = 40;

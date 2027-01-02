@@ -3,6 +3,7 @@ import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { type HeartfeltOrderDto, HeartfeltSyncService } from "./heartfelt-sync.service";
 import { OrderForecastService } from "./order-forecast.service";
 import { type DayPlan, planDay } from "./day-plan";
+import { type FilamentNeed, filamentNeed } from "./filament-need";
 import { assignNextPrints, isLateToStart, type NextPrintCandidate } from "./printer-suggestion";
 
 /** Farm fork: which website unit to print next on each printer. The Live page and the AI both go by this. */
@@ -40,6 +41,17 @@ export class NextPrintService {
       });
     }
     return this.cached.plan;
+  }
+
+  /** The filament the open orders still need, per colour */
+  async filamentNeed(): Promise<FilamentNeed> {
+    const [live, orders, palette] = await Promise.all([
+      this.liveStatusService.listLive(),
+      this.heartfeltSyncService.listOrders(false),
+      this.heartfeltSyncService.palette(),
+    ]);
+    const spools = live.filter((p) => p.enabled && p.online).flatMap((p) => p.filaments);
+    return filamentNeed(orders, spools, palette);
   }
 
   private async load(now: number) {

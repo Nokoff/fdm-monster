@@ -14,6 +14,7 @@ import { FarmAlertService } from "@/services/farm/farm-alert.service";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { WeeklyReportService } from "@/services/farm/weekly-report.service";
 import { FarmRoundService } from "@/services/farm/farm-round.service";
+import { FarmRepairService } from "@/services/farm/farm-repair.service";
 import { DatabaseBackupService } from "@/services/farm/database-backup.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { PowerLossResumeService } from "@/services/farm/power-loss-resume.service";
@@ -41,6 +42,13 @@ const alertSettingsSchema = z
     lowUseMinutes: z.number().int().min(1).max(1440).optional(),
   })
   .refine((v) => v.lowUseBelow !== undefined || v.lowUseMinutes !== undefined, "Send lowUseBelow or lowUseMinutes");
+const repairSchema = z
+  .object({
+    patternId: z.string().trim().min(1).max(200).optional(),
+    printerId: z.number().int().positive().optional(),
+    fix: z.string().trim().min(1).max(300),
+  })
+  .refine((v) => (v.patternId === undefined) !== (v.printerId === undefined), "Send patternId or printerId");
 const unloadSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).min(1).max(16) });
 const tangleExtrudersSchema = z.object({ extruders: z.array(z.number().int().min(0).max(15)).max(16) });
 const defectDetectionSchema = z
@@ -100,6 +108,7 @@ export class FarmController {
     private readonly farmRoundService: FarmRoundService,
     private readonly nextPrintService: NextPrintService,
     private readonly databaseBackupService: DatabaseBackupService,
+    private readonly farmRepairService: FarmRepairService,
   ) {}
 
   private readonly unloader = new FilamentUnloader();
@@ -173,6 +182,35 @@ export class FarmController {
   @route("/live/day")
   async liveDay(_req: Request, res: Response) {
     res.send(await this.nextPrintService.dayPlan());
+  }
+
+  /** The filament the open orders still need, per colour. Staff only. */
+  @GET()
+  @route("/live/filament")
+  async liveFilament(_req: Request, res: Response) {
+    res.send(await this.nextPrintService.filamentNeed());
+  }
+
+  /** What was repaired, newest first, and whether the problem stayed away. Staff only. */
+  @GET()
+  @route("/repairs")
+  async listRepairs(_req: Request, res: Response) {
+    res.send({ repairs: await this.farmRepairService.list() });
+  }
+
+  @POST()
+  @route("/repairs")
+  async addRepair(req: Request, res: Response) {
+    const input = await validateInput(req.body, repairSchema);
+    res.send(await this.farmRepairService.add(input));
+  }
+
+  @DELETE()
+  @route("/repairs/:id")
+  async removeRepair(req: Request, res: Response) {
+    const { id } = await validateInput(req.params, idParam);
+    await this.farmRepairService.remove(id);
+    res.status(204).send();
   }
 
   /** The nightly copies of the database, newest first */

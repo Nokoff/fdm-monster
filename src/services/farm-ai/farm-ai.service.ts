@@ -10,6 +10,7 @@ import { FarmAlert } from "@/entities/farm-alert.entity";
 import { PrintJob } from "@/entities/print-job.entity";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlertService } from "@/services/farm/farm-alert.service";
+import { FarmRepairService } from "@/services/farm/farm-repair.service";
 import { FarmPatternService } from "@/services/farm/farm-pattern.service";
 import { WeeklyReportService } from "@/services/farm/weekly-report.service";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
@@ -21,6 +22,8 @@ import {
   nextPrintFacts,
   orderFacts,
   patternFacts,
+  repairFacts,
+  filamentFacts,
   printerFacts,
   printHistoryFacts,
   dayFacts,
@@ -95,6 +98,7 @@ export class FarmAiService {
     private readonly nextPrintService: NextPrintService,
     private readonly farmPatternService: FarmPatternService,
     private readonly weeklyReportService: WeeklyReportService,
+    private readonly farmRepairService: FarmRepairService,
   ) {
     this.logger = loggerFactory(FarmAiService.name);
     const source = typeormService.getDataSource();
@@ -317,6 +321,20 @@ export class FarmAiService {
           "What keeps going wrong, worked out by the server over the last 14 days and compared with the 14 before: the same fault on a printer or toolhead, a printer or product that fails clearly more than the rest, printers that keep going offline. Costliest first, each with something to check, which is a suggestion and not a diagnosis. For an offline printer, minutesLost is the time out of reach: it may have kept printing. An empty list means nothing stands out. Use it first when asked what keeps happening, what to fix or maintain, or which printer or product is unreliable.",
         inputSchema: z.object({}),
         run: async () => JSON.stringify(patternFacts(await this.farmPatternService.list())),
+      }),
+      betaZodTool({
+        name: "repair_history",
+        description:
+          "What was repaired on the printers, newest first, for which problem, and whether that problem stayed away since. What exactly was done is not included. Use it for whether a repair helped, or which printer needs the most work.",
+        inputSchema: z.object({}),
+        run: async () => JSON.stringify(repairFacts(await this.farmRepairService.list())),
+      }),
+      betaZodTool({
+        name: "filament_needed",
+        description:
+          "The grams of each filament that the units still to print in the open orders need. What is in stock is not known, only what is left on loaded spools that report it. Use it for what filament to buy.",
+        inputSchema: z.object({}),
+        run: async () => JSON.stringify(filamentFacts(await this.nextPrintService.filamentNeed())),
       }),
       betaZodTool({
         name: "week_figures",

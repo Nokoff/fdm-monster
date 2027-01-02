@@ -11,6 +11,7 @@ import type { HeartfeltOrderDto } from "@/services/heartfelt/heartfelt-sync.serv
 import { figurineName, parseFileName, sameOrderNumber } from "@/services/heartfelt/unit-reference.util";
 import { clock } from "./farm-alerts";
 import { isStalledId } from "./silent-failures";
+import type { SinceRepair } from "./farm-repairs";
 
 const MINUTE = 60_000;
 const DAY = 24 * 3600_000;
@@ -60,6 +61,8 @@ export interface FarmPattern {
   minutesLost: number;
   /** Against the 14 days before; null without enough history */
   trend: "worse" | "better" | "same" | null;
+  /** The last repair for it, when it has come back since */
+  repair?: { doneAt: string; times: number };
 }
 
 export type PatternJob = Pick<
@@ -438,6 +441,60 @@ function productOf(fileName: string, orders: PatternOrder[]): Subject {
     title: "The same file keeps failing",
     check: "Check that file in the slicer: its supports and how it sits on the bed",
   };
+}
+
+/**
+ * How often a pattern's problem happened after a moment, whether or not that is enough to call it one again. Null for an
+ * id that says nothing about this farm.
+ */
+export function sincePattern(facts: PatternFacts, patternId: string, after: number): SinceRepair | null {
+  const later = (at: number) => at > after && at <= facts.now;
+  const prints = facts.jobs.filter((j) => j.endedAt && later(+j.endedAt) && (j.status === "COMPLETED" || isFailure(j)));
+  const result = (times: number[], of: PatternJob[]): SinceRepair => ({
+    times: times.length,
+    prints: of.length,
+    lastAt: times.length ? new Date(Math.max(...times)).toISOString() : null,
+  });
+  const on = (printerId: number | null) => prints.filter((j) => printerId === null || j.printerId === printerId);
+
+  if (/^(product|file):/.test(patternId)) {
+    const own = prints.filter((j) => productOf(j.fileName, facts.orders).key === patternId);
+    return result(
+      own.filter(isFailure).map((j) => +j.endedAt),
+      own,
+    );
+  }
+  const printer = /^printer:(\d+)$/.exec(patternId);
+  if (printer) {
+    const own = on(Number(printer[1]));
+    return result(
+      own.filter(isFailure).map((j) => +j.endedAt),
+      own,
+    );
+  }
+  const away = /^(farm|\d+):offline$/.exec(patternId);
+  if (away) {
+    const printerId = away[1] === "farm" ? null : Number(away[1]);
+    const events = outages(facts).filter((e) => e.printerId === printerId && later(e.at));
+    return result(
+      events.map((e) => e.at),
+      on(printerId),
+    );
+  }
+  const problem = /^(\d+):(.+):(T\d+|any)$/.exec(patternId);
+  if (!problem) return null;
+  const [, id, reason, tool] = problem;
+  const events = troubles(facts).filter(
+    (e) =>
+      e.printerId === Number(id) &&
+      e.reason?.key === reason &&
+      (tool === "any" || e.reason.tool === tool) &&
+      later(e.at),
+  );
+  return result(
+    events.map((e) => e.at),
+    on(Number(id)),
+  );
 }
 
 // ---- The patterns ---------------------------------------------------------------------------------

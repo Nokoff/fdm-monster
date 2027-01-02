@@ -85,6 +85,8 @@ export const DITokens = {
   databaseBackupService: "databaseBackupService",
   printerAddressService: "printerAddressService",
   farmCareTask: "farmCareTask",
+  farmRepairService: "farmRepairService",
+  newOrderTask: "newOrderTask",
   weeklyReportService: "weeklyReportService",
   farmRoundService: "farmRoundService",
   farmSummaryService: "farmSummaryService",

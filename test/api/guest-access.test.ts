@@ -81,9 +81,10 @@ describe("guest access over HTTP", () => {
   it("lets a guest open Live but not change it", async () => {
     await container.resolve<GuestAccessService>(DITokens.guestAccessService).setPageAccess({ live: "view" });
     expect((await request.get(`${api}/farm/live`)).status).toBe(200);
-    for (const path of ["patterns", "week", "round", "day"]) {
+    for (const path of ["patterns", "week", "round", "day", "filament"]) {
       expect((await request.get(`${api}/farm/live/${path}`)).status).toBe(403);
     }
+    expect((await request.get(`${api}/farm/repairs`)).status).toBe(403);
     expect((await request.get(`${api}/print-queue?page=1&pageSize=50`)).status).toBe(200);
     expect((await request.get(`${api}/printer`)).status).toBe(200);
     expect((await request.put(`${api}/farm/live/power-loss-resume`).send({ enabled: true })).status).toBe(403);

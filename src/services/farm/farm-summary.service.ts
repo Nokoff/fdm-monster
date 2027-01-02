@@ -13,6 +13,7 @@ import { roundLine } from "@/services/farm/best-round";
 import { FarmRoundService } from "@/services/farm/farm-round.service";
 import { PrinterAddressService } from "@/services/farm/printer-address.service";
 import { swapsLine } from "@/services/heartfelt/day-plan";
+import { filamentLine } from "@/services/heartfelt/filament-need";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
@@ -85,6 +86,8 @@ export class FarmSummaryService {
       patterns: tellsPatterns(kind, now) ? await this.patterns(now) : [],
       round: kind === "morning" ? await this.round(now) : null,
       swaps: kind === "morning" ? await this.swaps(now) : null,
+      // Enough to order filament by: once a week
+      filament: tellsPatterns(kind, now) ? await this.filament() : null,
       moved: await this.printerAddressService.changesSince(since),
       tonight:
         kind === "evening"
@@ -108,6 +111,15 @@ export class FarmSummaryService {
       return swapsLine(await this.nextPrintService.dayPlan(now));
     } catch (e) {
       this.logger.error(`Could not work out today's spool swaps: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  private async filament() {
+    try {
+      return filamentLine(await this.nextPrintService.filamentNeed());
+    } catch (e) {
+      this.logger.error(`Could not work out the filament for the open orders: ${(e as Error).message}`);
       return null;
     }
   }

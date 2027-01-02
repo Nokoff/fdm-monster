@@ -6,11 +6,13 @@ import { FarmDispatchService } from "@/services/farm/farm-dispatch.service";
 import { HeartfeltSyncService, PRINTED_STAGES, stageLabel } from "./heartfelt-sync.service";
 import {
   type AttendedHours,
+  checkNewOrders,
   type FileDeadline,
   fileDeadlines,
   type ForecastOrder,
   forecastRisks,
   isWorking,
+  type NewOrderCheck,
   type OrderRisk,
   plannedPrints,
 } from "./order-forecast";
@@ -76,7 +78,35 @@ export class OrderForecastService {
     return entry.forecast;
   }
 
+  /** Whether these orders can make their dates; null while no printer works, as nothing can be said then */
+  async checkNew(orderIds: string[], now = Date.now()): Promise<NewOrderCheck[] | null> {
+    // The forecast may be from before these orders came in
+    this.cached = null;
+    const { toForecast, printers, hours } = await this.gather(now);
+    return printers.some(isWorking) ? checkNewOrders(toForecast, orderIds, printers, hours, now) : null;
+  }
+
   private async workOut(now: number): Promise<OrderForecast> {
+    const { orders, toForecast, printers, hours } = await this.gather(now);
+    const risks = forecastRisks(toForecast, printers, hours, now);
+    const failed = orders.flatMap((o) => o.units.filter((u) => u.printStatus === "failed").map((u) => u.ref));
+    const planned = failed.length ? plannedPrints(toForecast, printers, hours, now) : new Map<string, never>();
+    const late = new Set(risks.map((r) => r.orderId));
+    return {
+      at: new Date(now).toISOString(),
+      workingPrinters: printers.filter(isWorking).length,
+      orders: risks,
+      filesDue: fileDeadlines(toForecast, printers, hours, now, late),
+      reprints: failed.flatMap((ref) => {
+        const print = planned.get(ref);
+        if (!print) return [];
+        const [startsAt, endsAt] = [print.start, print.end].map((t) => new Date(t).toISOString());
+        return [{ ref, printerId: print.printerId, startsAt, endsAt }];
+      }),
+    };
+  }
+
+  private async gather(now: number) {
     const [live, farm, orders, hours] = await Promise.all([
       this.liveStatusService.listLive(),
       this.farmDispatchService.listStatus(),
@@ -146,21 +176,6 @@ export class OrderForecastService {
           };
         }),
     }));
-    const risks = forecastRisks(toForecast, printers, hours, now);
-    const failed = orders.flatMap((o) => o.units.filter((u) => u.printStatus === "failed").map((u) => u.ref));
-    const planned = failed.length ? plannedPrints(toForecast, printers, hours, now) : new Map<string, never>();
-    const late = new Set(risks.map((r) => r.orderId));
-    return {
-      at: new Date(now).toISOString(),
-      workingPrinters: printers.filter(isWorking).length,
-      orders: risks,
-      filesDue: fileDeadlines(toForecast, printers, hours, now, late),
-      reprints: failed.flatMap((ref) => {
-        const print = planned.get(ref);
-        if (!print) return [];
-        const [startsAt, endsAt] = [print.start, print.end].map((t) => new Date(t).toISOString());
-        return [{ ref, printerId: print.printerId, startsAt, endsAt }];
-      }),
-    };
+    return { orders, toForecast, printers, hours };
   }
 }
