@@ -29,6 +29,7 @@ import {
   whatIfFacts,
   printerFacts,
   printHistoryFacts,
+  assemblyFacts,
   dayFacts,
   weekFacts,
   when,
@@ -292,6 +293,13 @@ export class FarmAiService {
           "The prints the server expects each printer to do one after the other until the end of the working hours, and the spools to change before each. Use it for what today looks like, or which spools to get ready.",
         inputSchema: z.object({}),
         run: async () => JSON.stringify(dayFacts(await this.nextPrintService.dayPlan())),
+      }),
+      betaZodTool({
+        name: "assembly",
+        description:
+          "Orders with every figurine and base printed, which can be put together now, and the bases still to print for figurines that are done. Use it for what can be assembled, packed or finished.",
+        inputSchema: z.object({}),
+        run: async () => JSON.stringify(assemblyFacts(await this.heartfeltSyncService.assembly())),
       }),
       betaZodTool({
         name: "print_history",

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { once } from "node:events";
+import { readWebsiteChecklist, type WebsiteChecklist } from "@/services/heartfelt/print-checklist";
 
 export interface HeartfeltConfig {
   baseUrl: string;
@@ -109,6 +110,16 @@ export class HeartfeltClient {
     const list = Array.isArray(body) ? body : Array.isArray(body?.palette) ? body.palette : null;
     if (!list) throw new Error("Unexpected /palette reply");
     return list.filter((p: any) => p && typeof p.name === "string" && typeof p.hex === "string");
+  }
+
+  /** The website's pre-print checklist; null when it does not have this address yet */
+  async checklist(): Promise<WebsiteChecklist | null> {
+    try {
+      return readWebsiteChecklist(await this.getJson("/api/print-farm/checklist"));
+    } catch (e) {
+      if (e instanceof HeartfeltHttpError && e.status === 404) return null;
+      throw e;
+    }
   }
 
   async unitPreview(ref: string): Promise<{ contentType: string; body: Buffer } | null> {

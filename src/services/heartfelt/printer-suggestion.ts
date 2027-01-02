@@ -117,6 +117,8 @@ export interface NextPrintCandidate extends SuggestionUnit {
   needsSlicing: boolean;
   /** What does not look right about its file (file-check.ts) */
   fileProblems?: string[];
+  /** The product's checks nobody has ticked yet (print-checklist.ts) */
+  checks?: string[];
   /** The website marks the order as express */
   express?: boolean;
   /** The order must have started printing by now to be ready before its ship-by day */
@@ -157,6 +159,8 @@ export interface NextPrintSuggestion extends ExpectedRun {
   needsSlicing: boolean;
   /** What does not look right about its file (file-check.ts) */
   fileProblems?: string[];
+  /** The product's checks nobody has ticked yet (print-checklist.ts) */
+  checks?: string[];
   matchedColours: number;
   neededColours: number;
   /** How many colours the print uses (the file's, or the website's count); 0 when unknown */
@@ -310,6 +314,7 @@ export function assignNextPrints(
       operationsUrl: unit.operationsUrl,
       needsSlicing: unit.needsSlicing,
       fileProblems: unit.fileProblems ?? [],
+      checks: unit.checks ?? [],
       matchedColours: fit.matchedColours,
       neededColours: fit.neededColours,
       colours: fit.colours,

@@ -64,6 +64,7 @@ describe("farm AI", () => {
       "list_open_orders",
       "suggest_next_prints",
       "day_plan",
+      "assembly",
       "print_history",
       "alert_history",
       "recurring_problems",

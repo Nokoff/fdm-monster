@@ -23,6 +23,7 @@ const refParam = z.object({ ref: z.string().regex(/^ORD-\d+-\d+$/, "Expected a u
 const listQuery = z.object({ open: z.enum(["true", "false"]).optional() });
 const eventsQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() });
 const printStatusSchema = z.object({ printStatus: z.enum(["printed", "failed"]).nullable() });
+const checksSchema = z.object({ checks: z.array(z.string().trim().max(300)).max(50) });
 const sentToSchema = z.object({ printerId: z.number().int().positive().nullable() });
 
 /** Farm fork: Heartfelt Creations website orders (Phase 1 pull API). */
@@ -118,6 +119,48 @@ export class HeartfeltController {
     const { printStatus } = await validateInput(req.body, printStatusSchema);
     await this.heartfeltSyncService.setPrintStatus(ref, printStatus);
     res.send(await this.unitDto(ref));
+  }
+
+  /** Orders with everything printed, ready to put together, and the bases still to print */
+  @GET()
+  @route("/assembly")
+  async assembly(_req: Request, res: Response) {
+    res.send(await this.heartfeltSyncService.assembly());
+  }
+
+  /** The unit's base; the website is not told */
+  @POST()
+  @route("/units/:ref/base-status")
+  async baseStatus(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const { printStatus } = await validateInput(req.body, printStatusSchema);
+    await this.heartfeltSyncService.setBaseStatus(ref, printStatus);
+    res.send(await this.unitDto(ref));
+  }
+
+  @GET()
+  @route("/units/:ref/checklist")
+  async checklist(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    res.send(await this.heartfeltSyncService.checklist(ref));
+  }
+
+  /** The checks that are ticked for this unit: the whole list each time */
+  @POST()
+  @route("/units/:ref/checklist")
+  async checksDone(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const { checks } = await validateInput(req.body, checksSchema);
+    res.send(await this.heartfeltSyncService.setChecksDone(ref, checks, req.user?.username ?? null));
+  }
+
+  /** The checks of this unit's product, for all its units: the whole list each time */
+  @POST()
+  @route("/units/:ref/product-checks")
+  async productChecks(req: Request, res: Response) {
+    const { ref } = await validateInput(req.params, refParam);
+    const { checks } = await validateInput(req.body, checksSchema);
+    res.send(await this.heartfeltSyncService.setProductChecks(ref, checks, req.user?.username ?? null));
   }
 
   /**

@@ -3,8 +3,9 @@
  *
  * - New names start with one or more unit references: "ORD-0040-1 ORD-0040-2 Figurine_PLA_3h10m.gcode"
  * - Production labels still in use look like "0040 - 3. Amahle (2).gcode.3mf": order 0040, label 3
- * - A figurine's base starts with "BASE": "BASE ORD-0040-1.gcode". It links to the order only, never to a unit, so
- *   printing a base is not reported to the website as a print of the figurine
+ * - A figurine's base starts with "BASE": "BASE ORD-0040-1.gcode". parseFileName links it to the order only, never to
+ *   a unit, so printing a base is not reported to the website as a print of the figurine; parseBaseFile tells whose
+ *   base it is
  * - A figurine file may start with "FIGURINE": "FIGURINE 0040 - 3. Amahle.gcode". The word is skipped when matching,
  *   so names with and without it match the same way
  */
@@ -60,6 +61,12 @@ export function parseFileName(fileName?: string | null): FileNameMatch {
   const { refs, legacy } = parseName(name.replace(BASE_PREFIX, ""));
   const order = refs[0]?.order ?? legacy?.order;
   return { refs: [], legacy: order ? { order, labelSeq: null } : null };
+}
+
+/** Whose base a "BASE …" file is, read like a figurine's name; null for any other file */
+export function parseBaseFile(fileName?: string | null): FileNameMatch | null {
+  const name = baseName(fileName ?? "");
+  return BASE_PREFIX.test(name) ? parseName(name.replace(BASE_PREFIX, "")) : null;
 }
 
 function parseName(base: string): FileNameMatch {

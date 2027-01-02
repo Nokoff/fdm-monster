@@ -3,6 +3,7 @@
  * what leaves the farm is decided: never customer names, engravings, personalisation, order notes, file names or
  * links. Pure functions, so that can be tested.
  */
+import type { Assembly } from "@/services/heartfelt/assembly";
 import type { WeekAhead, WhatIf } from "@/services/heartfelt/week-ahead";
 import type { FarmAlert } from "@/entities/farm-alert.entity";
 import type { PrintJob } from "@/entities/print-job.entity";
@@ -111,6 +112,8 @@ export function nextPrintFacts(
         express: s.express || undefined,
         lateToStart: s.lateToStart || undefined,
         mustBeSliced: s.needsSlicing || undefined,
+        // Not the checks themselves: a person typed them
+        checksToTickFirst: s.checks?.length || undefined,
         checkFileFirst: s.fileProblems?.length ? s.fileProblems : undefined,
         coloursLoaded: s.coloursChecked ? `${s.matchedColours} of ${s.neededColours}` : "not known",
         coloursToLoad: s.missing.map(spool),
@@ -121,6 +124,24 @@ export function nextPrintFacts(
       },
     ];
   });
+}
+
+export function assemblyFacts(a: Assembly) {
+  return {
+    readyForAssembly: a.ready.map((o) => ({
+      order: o.orderNumber,
+      shipBy: o.shipBy?.slice(0, 10) ?? null,
+      express: o.express || undefined,
+      units: o.units.length,
+      lastPrintFinished: o.since ? when(o.since) : undefined,
+    })),
+    basesToPrint: a.bases.map((b) => ({
+      unit: b.ref,
+      shipBy: b.shipBy?.slice(0, 10) ?? null,
+      express: b.express || undefined,
+      state: b.state.replace("_", " "),
+    })),
+  };
 }
 
 /** What each printer prints today and the spools to change, as NextPrintService worked it out */

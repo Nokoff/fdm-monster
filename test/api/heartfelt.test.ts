@@ -503,6 +503,9 @@ describe("Heartfelt website orders", () => {
         });
         return;
       }
+      if (url.pathname === "/api/print-farm/checklist") {
+        return json(200, { enabled: true, checks: [{ id: "flat", text: "The base is flat", help: "Cut it" }] });
+      }
       if (url.pathname === "/api/print-farm/palette") {
         return json(200, [
           { name: "Cream", hex: "#FEE5A5", material: "PLA", brand: "Generic" },
@@ -1464,7 +1467,11 @@ describe("Heartfelt website orders", () => {
         expect(await sync.trackPrints([{ printerId: 30, state, fileName: base }])).toEqual([]);
       }
       expect(await events.count()).toBe(before);
-      expect(await unit44("ORD-0044-1")).toEqual(unitBefore);
+      // Only the base itself changed
+      const { base: after, ...rest } = await unit44("ORD-0044-1");
+      const { base: baseBefore, ...restBefore } = unitBefore;
+      expect(rest).toEqual(restBefore);
+      expect([baseBefore.state, after.state]).toEqual(["to_print", "failed"]);
       // The printer's card still names the order
       expect(await sync.describeFile(base, "printing")).toMatchObject({
         orderNumber: "0044",
@@ -1477,6 +1484,69 @@ describe("Heartfelt website orders", () => {
       // A file named with the word still tells its version
       const named = "FIGURINE ORD-0044-1 Thandi M.gcode.3mf";
       expect((await sync.describeFile(named))?.units[0].printingVersion).toBe(1);
+    });
+
+    it("follows a base's print, and lists the order for assembly once all is printed", async () => {
+      await poll(9, ["qa", "printing_base", "qa", "qa", "qa"]);
+      const list = async () => (await request.get(`${api}/assembly`).expect(200)).body;
+      const ready = async () => (await list()).ready.map((o: any) => o.orderNumber);
+      const base = async () => (await unit44("ORD-0044-2")).base;
+      const track = (printerId: number, state: string) =>
+        sync.trackPrints([{ printerId, state, fileName: "BASE ORD-0044-2.gcode.3mf" }]);
+      // The figurines of the earlier tests are not printing any more
+      for (const n of [1, 2, 3, 4, 5]) await sync.setPrintStatus(`ORD-0044-${n}`, "printed");
+      await sync.setBaseStatus("ORD-0044-1", "printed");
+
+      expect((await list()).bases).toMatchObject([
+        { ref: "ORD-0044-2", state: "to_print", fileName: "BASE ORD-0044-2" },
+      ]);
+      expect(await ready()).not.toContain("0044");
+      const sent = await events.count();
+      await track(31, "printing");
+      expect(await base()).toMatchObject({ state: "printing", printerId: 31, printedAt: null });
+      // Another printer still shows an old job
+      await track(32, "complete");
+      expect((await base()).state).toBe("printing");
+      await track(31, "cancelled");
+      expect((await base()).state).toBe("failed");
+      await track(31, "printing");
+      await track(31, "complete");
+      expect(await base()).toMatchObject({ state: "done", printedAt: expect.any(String) });
+      expect(await ready()).toContain("0044");
+      expect(await events.count()).toBe(sent);
+
+      // Marked by hand: the printer still showing that finished job does not undo it
+      await request.post(`${api}/units/ORD-0044-2/base-status`).send({ printStatus: "failed" }).expect(200);
+      await track(31, "complete");
+      expect((await base()).state).toBe("failed");
+      expect((await sync.describeFile("BASE ORD-0044-2.gcode"))?.baseRefs).toEqual(["ORD-0044-2"]);
+    });
+
+    it("keeps checks per product and ticks per unit, beside the website's list", async () => {
+      await poll(10, ["ready_for_print", "ready_for_print"]);
+      for (const n of [1, 2]) await sync.setPrintStatus(`ORD-0044-${n}`, null);
+      const url = `${api}/units/ORD-0044-1`;
+      expect((await request.get(`${url}/checklist`).expect(200)).body).toMatchObject({
+        checks: [],
+        website: { enabled: true, checks: [{ text: "The base is flat", help: "Cut it" }] },
+      });
+      await request
+        .post(`${url}/product-checks`)
+        .send({ checks: ["Add a brim", "Supports on"] })
+        .expect(200);
+      expect((await unit44("ORD-0044-2")).openChecks).toEqual(["Add a brim", "Supports on"]);
+
+      const ticked = await request
+        .post(`${url}/checklist`)
+        .send({ checks: ["Add a brim"] })
+        .expect(200);
+      expect(ticked.body.done).toEqual(["Add a brim"]);
+      expect((await unit44("ORD-0044-1")).openChecks).toEqual(["Supports on"]);
+      expect((await unit44("ORD-0044-2")).openChecks).toHaveLength(2);
+
+      await request.post(`${url}/product-checks`).send({ checks: [] }).expect(200);
+      expect((await unit44("ORD-0044-2")).openChecks).toEqual([]);
+      await request.post(`${url}/product-checks`).send({ checks: "Brim" }).expect(400);
     });
   });
 });

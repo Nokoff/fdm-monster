@@ -1,3 +1,6 @@
+import { ProductChecklist } from "@/entities/product-checklist.entity";
+import { type Assembly, assembly, baseNeedsFrom, baseState, type BaseState } from "@/services/heartfelt/assembly";
+import { cleanChecks, doneFor, openChecks, productKey, type UnitChecklist } from "@/services/heartfelt/print-checklist";
 import { routeUnit, type RoutingPrinter, type UnitRoute } from "@/services/farm/colour-routing";
 import { jobPrinterModel } from "@/services/farm/printer-model.util";
 import { randomUUID } from "node:crypto";
@@ -32,6 +35,7 @@ import { readPrintFileSize } from "./print-file-size";
 import {
   figurineName,
   namedPart,
+  parseBaseFile,
   parseFileName,
   sameOrderNumber,
   sameUnitRef,
@@ -210,6 +214,9 @@ export interface HeartfeltUnitDto {
   printSecondsFrom: "file" | "average" | null;
   /** How many times the slicer's time prints on its printer model take; 1 when not known yet */
   printTimeFactor: number | null;
+  base: { state: BaseState; printerId: number | null; printedAt: Date | null };
+  /** The product's checks still to tick before it prints; empty once it prints or has printed */
+  openChecks: string[];
 }
 
 export interface HeartfeltOrderDto {
@@ -256,6 +263,8 @@ export interface FileOrderMatch {
   matchedBy: "ref" | "label" | "order";
   /** Whether the printer is on a figurine or on a base; null when the file name does not tell */
   part: "figurine" | "base" | null;
+  /** Whose base it is, for a base file that names its unit */
+  baseRefs: string[];
   units: {
     ref: string;
     itemName: string | null;
@@ -366,6 +375,7 @@ export class HeartfeltSyncService {
   private readonly stateRepository: Repository<HeartfeltSyncState>;
   private readonly jobRepository: Repository<PrintJob>;
   private readonly farmStateRepository: Repository<PrinterFarmState>;
+  private readonly checklistRepository: Repository<ProductChecklist>;
   private polling: Promise<PollResult> | null = null;
   downloadsPerPoll = 2;
   private publishingTimelapses = false;
@@ -389,6 +399,7 @@ export class HeartfeltSyncService {
     this.stateRepository = ds.getRepository(HeartfeltSyncState);
     this.jobRepository = ds.getRepository(PrintJob);
     this.farmStateRepository = ds.getRepository(PrinterFarmState);
+    this.checklistRepository = ds.getRepository(ProductChecklist);
   }
 
   isConfigured() {
@@ -447,9 +458,10 @@ export class HeartfeltSyncService {
       if (!state.paletteAt || Date.now() - new Date(state.paletteAt).getTime() > PALETTE_REFRESH_MS) {
         try {
           state.palette = await this.heartfeltClient.palette();
+          state.checklist = await this.heartfeltClient.checklist();
           state.paletteAt = new Date();
         } catch (e) {
-          this.logger.warn(`Palette refresh failed: ${(e as Error).message}`);
+          this.logger.warn(`Palette and checklist refresh failed: ${(e as Error).message}`);
         }
       }
       state.lastSuccessAt = new Date();
@@ -981,9 +993,13 @@ export class HeartfeltSyncService {
   }
 
   /** Finds the order and units a printer's current file belongs to. */
-  async matchFileName(
-    fileName?: string | null,
-  ): Promise<{ order: HeartfeltOrder; units: HeartfeltUnit[]; matchedBy: FileOrderMatch["matchedBy"] } | null> {
+  async matchFileName(fileName?: string | null): Promise<{
+    order: HeartfeltOrder;
+    units: HeartfeltUnit[];
+    /** Whose base a base file is; those units are never in `units`, which the website hears about */
+    baseUnits: HeartfeltUnit[];
+    matchedBy: FileOrderMatch["matchedBy"];
+  } | null> {
     const parsed = parseFileName(fileName);
     const orderNumber = parsed.refs[0]?.order ?? parsed.legacy?.order;
     if (!orderNumber) return null;
@@ -993,18 +1009,28 @@ export class HeartfeltSyncService {
     const order = orders.find((o) => o.status === "paid") ?? orders[0];
     if (!order) return null;
     const live = order.units.filter((u) => !u.removed);
+    const base = parseBaseFile(fileName);
+    if (base) {
+      const named = live.filter(
+        (u) =>
+          base.refs.some((r) => sameUnitRef(r.ref, u.ref)) ||
+          (!!base.legacy?.labelSeq && u.labelSeq === base.legacy.labelSeq),
+      );
+      const orderOnly = !base.refs.length && !base.legacy?.labelSeq;
+      return { order, units: [], baseUnits: orderOnly && live.length === 1 ? live : named, matchedBy: "order" };
+    }
 
     if (parsed.refs.length) {
       const units = parsed.refs
         .map((r) => live.find((u) => Number(u.ref.split("-").pop()) === r.seq))
         .filter((u): u is HeartfeltUnit => !!u);
-      return { order, units, matchedBy: "ref" };
+      return { order, units, baseUnits: [], matchedBy: "ref" };
     }
     if (parsed.legacy?.labelSeq) {
       const unit = live.find((u) => u.labelSeq === parsed.legacy!.labelSeq);
-      return unit ? { order, units: [unit], matchedBy: "label" } : { order, units: [], matchedBy: "order" };
+      return { order, units: unit ? [unit] : [], baseUnits: [], matchedBy: unit ? "label" : "order" };
     }
-    return { order, units: [], matchedBy: "order" };
+    return { order, units: [], baseUnits: [], matchedBy: "order" };
   }
 
   /** The website order and units a printer's file belongs to, with warnings for what it is doing right now */
@@ -1025,6 +1051,7 @@ export class HeartfeltSyncService {
       shipBy: m.order.shipBy,
       matchedBy: m.matchedBy,
       part: namedPart(fileName) ?? (m.units.length ? "figurine" : null),
+      baseRefs: m.baseUnits.map((u) => u.ref),
       units: m.units.map((u) => ({
         ref: u.ref,
         itemName: u.itemName,
@@ -1176,6 +1203,7 @@ export class HeartfeltSyncService {
       if (!p.fileName) continue;
       const match = await this.matchFileName(p.fileName);
       if (!match) continue;
+      await this.trackBase(p, match.baseUnits);
       // Base files match no units, so only figurine prints report progress
       const running = p.state === "printing" || p.state === "paused";
       const reportsProgress = running && (!!p.printerState || typeof p.progress === "number");
@@ -1242,6 +1270,92 @@ export class HeartfeltSyncService {
     return changed;
   }
 
+  /** Follows a base's print on its units. The website is told nothing: staff move a unit on from Printing Base. */
+  private async trackBase(p: LivePrintSample, units: HeartfeltUnit[]) {
+    const running = p.state === "printing" || p.state === "paused";
+    for (const u of units) {
+      const was = u.basePrintStatus;
+      const here = u.basePrinterId === p.printerId;
+      let next = was;
+      if (running) next = "printing";
+      // Another printer still showing an old job of this base says nothing about the print that is running now
+      else if (was === "printing" && u.basePrinterId && !here) continue;
+      else if (p.state === "complete") {
+        // A printer keeps showing its last finished job: after it was marked by hand that is not a new print
+        if (was !== "printing" && here && u.basePrintedFileName === p.fileName) continue;
+        next = "printed";
+      } else if ((p.state === "error" || p.state === "cancelled") && was === "printing") next = "failed";
+      if (next === was && (next !== "printing" || here)) continue;
+      u.basePrintStatus = next;
+      u.basePrinterId = p.printerId;
+      u.basePrintedFileName = p.fileName;
+      u.basePrintedAt = next === "printed" ? new Date() : null;
+      await this.unitRepository.save(u);
+      this.logger.log(`Base of ${u.ref}: ${next}`);
+    }
+  }
+
+  /** Sets a base's print status by hand. Only the farm keeps it. */
+  async setBaseStatus(ref: string, status: "printed" | "failed" | null): Promise<void> {
+    const u = await this.getUnit(ref);
+    u.basePrintStatus = status;
+    u.basePrintedAt = status === "printed" ? new Date() : null;
+    await this.unitRepository.save(u);
+  }
+
+  /** What to check before a unit is printed: its product's own checks and the website's pre-print checklist */
+  async checklist(ref: string): Promise<UnitChecklist> {
+    const u = await this.getUnit(ref);
+    const key = productKey(u);
+    const own = key ? await this.checklistRepository.findOneBy({ productKey: key }) : null;
+    const done = doneFor(u);
+    const checks = own?.checks ?? [];
+    return {
+      ref: u.ref,
+      product: unitLabelsFrom(u.order?.payload).get(u.ref)?.shortName ?? u.itemName,
+      checks: key ? checks : null,
+      done: done?.checks.filter((c) => checks.includes(c)) ?? [],
+      doneBy: done?.by ?? null,
+      doneAt: done?.at ?? null,
+      website: (await this.getState()).checklist ?? null,
+    };
+  }
+
+  /** Ticks a unit's checks for the file it has now */
+  async setChecksDone(ref: string, checks: string[], by: string | null): Promise<UnitChecklist> {
+    const u = await this.getUnit(ref);
+    u.checksDone = {
+      fileVersion: u.printFile?.version ?? null,
+      checks: cleanChecks(checks),
+      by,
+      at: new Date().toISOString(),
+    };
+    await this.unitRepository.save(u);
+    return this.checklist(ref);
+  }
+
+  /** Changes the checks of a unit's product, for every unit of that product */
+  async setProductChecks(ref: string, checks: string[], by: string | null): Promise<UnitChecklist> {
+    const u = await this.getUnit(ref);
+    const key = productKey(u);
+    if (!key) throw new BadRequestException(`The website names no product for ${ref}, so its checks cannot be kept`);
+    const own = cleanChecks(checks);
+    if (own.length) {
+      await this.checklistRepository.save({
+        productKey: key,
+        productName: u.itemName,
+        checks: own,
+        by,
+        updatedAt: new Date(),
+      });
+    } else await this.checklistRepository.delete({ productKey: key });
+    return this.checklist(ref);
+  }
+
+  async assembly(): Promise<Assembly> {
+    return assembly(await this.listOrders());
+  }
+
   async publishRecentTimelapses(): Promise<void> {
     if (this.publishingTimelapses) return;
     this.publishingTimelapses = true;
@@ -1290,8 +1404,9 @@ export class HeartfeltSyncService {
         maxColours: p.maxColours,
       }));
     const printTimes = await this.printTimes(orders, routing);
+    const checklists = new Map((await this.checklistRepository.find()).map((c) => [c.productKey, c.checks]));
     const dtos = orders.map((o) =>
-      this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing, printTimes),
+      this.toDto(o, jobStatus, state.palette ?? [], website, state.lastSuccessAt, routing, printTimes, checklists),
     );
     return includeDone ? dtos : dtos.filter((o) => o.status === "paid" && o.progress.printed < o.progress.units);
   }
@@ -1367,11 +1482,13 @@ export class HeartfeltSyncService {
     lastPollAt: Date | null = null,
     routing: RoutingPrinter[] = [],
     printTimes = new Map<string, UnitPrintTime>(),
+    checklists = new Map<string, string[]>(),
   ): HeartfeltOrderDto {
     // operations_url is read from the stored payload, so it needs no column and follows every new version
     const operationsUrls = operationsUrlsFrom(o.payload);
     const websiteColours = colourCountsFrom(o.payload);
     const labels = unitLabelsFrom(o.payload);
+    const baseNeeds = baseNeedsFrom(o.payload);
     const units = [...o.units]
       .sort((a, b) => (a.labelSeq ?? 999) - (b.labelSeq ?? 999) || a.ref.localeCompare(b.ref))
       .map((u): HeartfeltUnitDto => {
@@ -1430,6 +1547,15 @@ export class HeartfeltSyncService {
           printSeconds: printTimes.get(u.ref)?.seconds ?? null,
           printSecondsFrom: printTimes.get(u.ref)?.from ?? null,
           printTimeFactor: printTimes.get(u.ref)?.factor ?? null,
+          base: {
+            state: baseState(u, baseNeeds.get(u.ref)),
+            printerId: u.basePrinterId ?? null,
+            printedAt: u.basePrintedAt ?? null,
+          },
+          openChecks:
+            u.printStatus === "printing" || u.printStatus === "printed" || PRINTED_STAGES.includes(u.stage)
+              ? []
+              : openChecks(checklists.get(productKey(u) ?? "") ?? [], u),
         };
       });
     const counted = units.filter((u) => !u.removed);

@@ -69,6 +69,8 @@ export interface SummaryFacts {
   round?: string | null;
   /** In the morning: the spools to change today (day-plan.ts) */
   swaps?: string | null;
+  /** Orders ready to put together and bases to print (assembly.ts) */
+  assembly?: string | null;
   /** With the patterns: the filament the open orders need (filament-need.ts) */
   filament?: string | null;
   /** With the patterns: the room the coming week has (week-ahead.ts) */
@@ -205,6 +207,7 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
   if (snoozed) facts.push(snoozed);
   if (f.round) facts.push(f.round);
   if (f.swaps) facts.push(f.swaps);
+  if (f.assembly) facts.push(f.assembly);
   if (f.filament) facts.push(f.filament);
   if (f.ahead) facts.push(f.ahead);
   if (f.moved?.length)

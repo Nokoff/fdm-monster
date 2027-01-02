@@ -85,6 +85,9 @@ describe("guest access over HTTP", () => {
       expect((await request.get(`${api}/farm/live/${path}`)).status).toBe(403);
     }
     expect((await request.get(`${api}/farm/repairs`)).status).toBe(403);
+    for (const path of ["assembly", "units/ORD-0040-1/checklist"]) {
+      expect((await request.get(`${api}/integrations/heartfelt/${path}`)).status).toBe(403);
+    }
     expect((await request.get(`${api}/print-queue?page=1&pageSize=50`)).status).toBe(200);
     expect((await request.get(`${api}/printer`)).status).toBe(200);
     expect((await request.put(`${api}/farm/live/power-loss-resume`).send({ enabled: true })).status).toBe(403);

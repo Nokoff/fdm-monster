@@ -11,6 +11,7 @@ import {
   Unique,
   UpdateDateColumn,
 } from "typeorm";
+import type { ChecksDone, WebsiteChecklist } from "@/services/heartfelt/print-checklist";
 
 /** Signed print file as listed by the website (units[].print_file). */
 export interface HeartfeltPrintFile {
@@ -185,6 +186,23 @@ export class HeartfeltUnit {
   @Column({ type: "datetime", nullable: true })
   sentToAt: Date | null;
 
+  /** printing | printed | failed: the unit's base, when it is printed on its own. Never sent to the website. */
+  @Column({ type: "varchar", nullable: true })
+  basePrintStatus: string | null;
+
+  @Column({ type: "integer", nullable: true })
+  basePrinterId: number | null;
+
+  @Column({ type: "varchar", nullable: true })
+  basePrintedFileName: string | null;
+
+  @Column({ type: "datetime", nullable: true })
+  basePrintedAt: Date | null;
+
+  /** The product's checks ticked for one version of the file */
+  @Column({ type: "json", nullable: true })
+  checksDone: ChecksDone | null;
+
   @CreateDateColumn()
   createdAt: Date;
 
@@ -226,6 +244,10 @@ export class HeartfeltSyncState {
 
   @Column({ type: "datetime", nullable: true })
   paletteAt: Date | null;
+
+  /** The website's pre-print checklist, read with the palette; null when it does not send one */
+  @Column({ type: "json", nullable: true })
+  checklist: WebsiteChecklist | null;
 }
 
 /**

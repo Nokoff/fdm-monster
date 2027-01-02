@@ -12,6 +12,7 @@ import { nightOutlook, sentNext } from "@/services/farm/night-outlook";
 import { roundLine } from "@/services/farm/best-round";
 import { FarmRoundService } from "@/services/farm/farm-round.service";
 import { PrinterAddressService } from "@/services/farm/printer-address.service";
+import { assemblyLine } from "@/services/heartfelt/assembly";
 import { swapsLine } from "@/services/heartfelt/day-plan";
 import { filamentLine } from "@/services/heartfelt/filament-need";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
@@ -87,6 +88,7 @@ export class FarmSummaryService {
       patterns: tellsPatterns(kind, now, hours) ? await this.patterns(now) : [],
       round: kind === "morning" ? await this.round(now) : null,
       swaps: kind === "morning" ? await this.swaps(now) : null,
+      assembly: await this.assembly(),
       // Enough to order filament by: once a week
       filament: tellsPatterns(kind, now, hours) ? await this.filament() : null,
       ahead: tellsPatterns(kind, now, hours) ? await this.ahead(now) : null,
@@ -113,6 +115,15 @@ export class FarmSummaryService {
       return swapsLine(await this.nextPrintService.dayPlan(now));
     } catch (e) {
       this.logger.error(`Could not work out today's spool swaps: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  private async assembly() {
+    try {
+      return assemblyLine(await this.heartfeltSyncService.assembly());
+    } catch (e) {
+      this.logger.error(`Could not work out what is ready for assembly: ${(e as Error).message}`);
       return null;
     }
   }
