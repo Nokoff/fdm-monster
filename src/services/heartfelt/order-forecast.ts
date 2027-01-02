@@ -21,7 +21,7 @@ export interface ForecastUnit extends SuggestionUnit {
   /** Already sent to this printer from the slicer: it prints there, before the queue */
   sentToPrinterId: number | null;
   /** On a printer now: when that print ends (epoch ms), null when the printer does not say */
-  printing: { endsAt: number | null } | null;
+  printing: { endsAt: number | null; printerId?: number } | null;
 }
 
 export interface ForecastOrder {
@@ -74,7 +74,7 @@ export interface Placed {
 }
 
 /** Plays the queue forward. What it says is described at forecastRisks. */
-function planner(orders: ForecastOrder[], printers: SuggestionPrinter[], hours: AttendedHours, now: number) {
+export function planner(orders: ForecastOrder[], printers: SuggestionPrinter[], hours: AttendedHours, now: number) {
   const working = printers.filter(isWorking);
   const queued = orders
     .flatMap((order) => order.units.filter((u) => !u.printing).map((unit) => ({ order, unit })))
@@ -97,7 +97,8 @@ function planner(orders: ForecastOrder[], printers: SuggestionPrinter[], hours: 
   const freeFrom = new Map(
     working.map((p) => {
       const busy = p.state === "printing" || p.state === "paused";
-      return [p.printerId, now + (busy ? (p.remainingSeconds ?? UNKNOWN_PRINT_SECONDS) : 0) * 1000];
+      const free = now + (busy ? (p.remainingSeconds ?? UNKNOWN_PRINT_SECONDS) : 0) * 1000;
+      return [p.printerId, Math.max(free, p.outUntil ?? 0)];
     }),
   );
 

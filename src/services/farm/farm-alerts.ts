@@ -202,6 +202,12 @@ export function heldAlerts(currentIds: Iterable<string>): (id: string) => boolea
   return (id) => away.some((prefix) => id.startsWith(prefix));
 }
 
+/** A printer that was printing and now waits for someone: paused, in error, stalled, or gone during a print */
+export const isStopped = (a: FarmAlertItem) =>
+  a.printerId !== null &&
+  (/^\d+:(error:|pause-error:|pause-printer:|paused$|stalled$)/.test(a.id) ||
+    (a.id.endsWith(":offline") && a.severity === "critical"));
+
 // ---- Low utilisation ------------------------------------------------------------------------------
 
 export const LOW_USE_ID = "farm:low-utilisation";

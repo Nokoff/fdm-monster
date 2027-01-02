@@ -69,6 +69,8 @@ describe("farm AI", () => {
       "recurring_problems",
       "repair_history",
       "filament_needed",
+      "week_ahead",
+      "what_if_printer_out",
       "week_figures",
     ]);
     const result = sent(1).messages.at(-1).content[0];

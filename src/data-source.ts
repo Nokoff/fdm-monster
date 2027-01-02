@@ -62,6 +62,7 @@ import { HeartfeltOrderCheck } from "@/entities/heartfelt-order-check.entity";
 import { PrinterIdentity } from "@/entities/printer-identity.entity";
 import { AddPrinterAddress1796400000022 } from "@/migrations/1796400000022-AddPrinterAddress";
 import { AddRepairsAndOrderChecks1796400000023 } from "@/migrations/1796400000023-AddRepairsAndOrderChecks";
+import { AddReminders1796400000024 } from "@/migrations/1796400000024-AddReminders";
 import { AddFarmTime1796400000021 } from "@/migrations/1796400000021-AddFarmTime";
 import { FarmAiQuestion } from "@/entities/farm-ai-question.entity";
 import { AddFarmAiQuestions1796400000019 } from "@/migrations/1796400000019-AddFarmAiQuestions";
@@ -161,6 +162,7 @@ export const AppDataSource = new DataSource({
     AddFarmTime1796400000021,
     AddPrinterAddress1796400000022,
     AddRepairsAndOrderChecks1796400000023,
+    AddReminders1796400000024,
   ],
   subscribers: [],
 });

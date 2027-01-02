@@ -3,6 +3,7 @@
  * what leaves the farm is decided: never customer names, engravings, personalisation, order notes, file names or
  * links. Pure functions, so that can be tested.
  */
+import type { WeekAhead, WhatIf } from "@/services/heartfelt/week-ahead";
 import type { FarmAlert } from "@/entities/farm-alert.entity";
 import type { PrintJob } from "@/entities/print-job.entity";
 import type { OpenFarmAlert } from "@/services/farm/farm-alert.service";
@@ -230,6 +231,35 @@ export function filamentFacts(need: FilamentNeed) {
     })),
     unitsWithUnknownColours: need.unitsUnknown || undefined,
     stockOnTheShelf: "not known to the farm",
+  };
+}
+
+export function weekAheadFacts(a: WeekAhead) {
+  return {
+    until: a.until,
+    models: a.models.map(({ printSeconds, ...m }) => ({
+      ...m,
+      printHours: Math.round(printSeconds / 360) / 10,
+    })),
+    unitsNoWorkingPrinterCanTake: a.unitsWithoutPrinter || undefined,
+  };
+}
+
+export function whatIfFacts(w: WhatIf) {
+  return {
+    printer: w.name,
+    outOfUseNow: w.outNow,
+    backInUse: w.until,
+    wouldBeLate: w.late.map(({ orderNumber, express, shipBy, expectedAt, reason }) => ({
+      orderNumber,
+      express,
+      shipBy,
+      expectedAt,
+      reason,
+    })),
+    lateAnywayAndLaterStill: w.later,
+    noLongerLate: w.rescued,
+    lateEitherWay: w.lateAnyway,
   };
 }
 

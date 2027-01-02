@@ -11,6 +11,7 @@ import {
   alertsFor,
   type FarmAlertItem,
   heldAlerts,
+  isStopped,
   LOW_USE_ID,
   lowUseAlert,
   utilisation,
@@ -50,6 +51,8 @@ export interface FarmAlertSettings {
   lowUseBelow: number;
   /** ...for this many minutes in a row, so the gap between two jobs does not count */
   lowUseMinutes: number;
+  /** Remind once when a stopped printer still waits for someone after this many minutes (0 = never) */
+  remindMinutes: number;
 }
 
 interface Tracked {
@@ -123,8 +126,8 @@ export class FarmAlertService {
   }
 
   async getSettings(): Promise<FarmAlertSettings> {
-    const { lowUseBelow, lowUseMinutes } = await this.powerLossResumeService.getSettings();
-    return { lowUseBelow, lowUseMinutes };
+    const { lowUseBelow, lowUseMinutes, remindMinutes } = await this.powerLossResumeService.getSettings();
+    return { lowUseBelow, lowUseMinutes, remindMinutes };
   }
 
   async updateSettings(input: Partial<FarmAlertSettings>): Promise<FarmAlertSettings> {
@@ -165,6 +168,11 @@ export class FarmAlertService {
     return [...this.current]
       .filter((id) => isStalledId(id) || isWebsiteId(id) || isBackupId(id))
       .map((id) => this.withSince(this.tracked.get(id)!.alert));
+  }
+
+  /** The printers that stopped in the middle of their work and wait for someone, as last seen */
+  stopped(): OpenFarmAlert[] {
+    return [...this.current].map((id) => this.withSince(this.tracked.get(id)!.alert)).filter(isStopped);
   }
 
   /** Orders whose files must be ready soon, as last seen */

@@ -76,7 +76,7 @@ describe("farm alerts", () => {
     await rows.clear();
     now = new Date(2026, 0, 5, 10).getTime();
     task.now = () => now;
-    (task as any).retryAt = (task as any).silentRetryAt = 0;
+    (task as any).retryAt = (task as any).silentRetryAt = (task as any).remindRetryAt = 0;
     live = [printer(1), printer(2)];
     queued = 0;
     announce.mockReset().mockResolvedValue([{ channelId: 1, ok: true }]);
@@ -347,15 +347,77 @@ describe("farm alerts", () => {
     const all = await app.request.get(url);
     expect(all.body).toMatchObject({
       alerts: [{ title: "Paused by the printer", since }],
-      settings: { lowUseBelow: 50, lowUseMinutes: 10 },
+      settings: { lowUseBelow: 50, lowUseMinutes: 10, remindMinutes: 30 },
     });
 
     expect((await app.request.put(url).send({ lowUseBelow: 25 })).body.settings).toEqual({
       lowUseBelow: 25,
       lowUseMinutes: 10,
+      remindMinutes: 30,
     });
     expect((await app.request.put(url).send({ lowUseBelow: 101 })).statusCode).toBe(400);
     expect((await app.request.put(url).send({})).statusCode).toBe(400);
     await app.request.put(url).send({ lowUseBelow: 50 });
+  });
+
+  describe("reminders", () => {
+    const reminders = () => announce.mock.calls.filter(([e]) => e === "farm.reminder").map(([, m]) => m);
+
+    it("come once about a printer that still waits", async () => {
+      live = [printer(1, PAUSED), printer(2, { state: "complete", bedClear: false })];
+      await seconds(29 * 60);
+      expect(reminders()).toEqual([]);
+      announce.mockResolvedValueOnce([{ channelId: 1, ok: false }]);
+      await seconds(20 * 60);
+      expect(reminders()).toHaveLength(2);
+      expect(reminders()[1]).toMatchObject({
+        title: "⏰ Printer 1 still waits for someone, since 10:00",
+        body: "Paused by the printer: Runout\nSort it out at the printer (e.g. load filament), then resume.",
+        printerId: 1,
+        offer: "resume",
+        urgent: true,
+      });
+      await seconds(3 * 3600);
+      restart();
+      await seconds(3600);
+      expect(reminders()).toHaveLength(2);
+
+      // Solved, and stopped again: a new one
+      live = [printer(1)];
+      await seconds(120);
+      live = [printer(1, PAUSED)];
+      await seconds(31 * 60);
+      expect(reminders()).toHaveLength(3);
+    });
+
+    it("name several printers in one message, never what an offline one was printing", async () => {
+      const lastPrint = { seenAt: new Date(now).toISOString(), fileName: "Made-up Name.gcode", progress: 10 };
+      live = [printer(1, PAUSED), printer(2, { ...OFFLINE, lastPrint: { ...lastPrint, remainingSeconds: null } })];
+      await seconds(31 * 60);
+      expect(reminders()).toHaveLength(1);
+      expect(reminders()[0].title).toBe("⏰ 2 printers still wait for someone");
+      expect(reminders()[0].body).toBe(
+        "Printer 1, since 10:00: Paused by the printer: Runout\nPrinter 2, since 10:00: Offline during a print",
+      );
+    });
+
+    it("wait for working hours, and can be switched off or set", async () => {
+      now = new Date(2026, 0, 5, 22).getTime();
+      live = [printer(1, PAUSED)];
+      await seconds(8 * 3600);
+      expect(reminders()).toEqual([]);
+      await seconds(2 * 3600);
+      expect(reminders()).toHaveLength(1);
+
+      const { settings } = (await app.request.put(url).send({ remindMinutes: 0 }).expect(200)).body;
+      expect(settings.remindMinutes).toBe(0);
+      live = [printer(1, { state: "error", stateText: "Heater fault" })];
+      await seconds(3600);
+      expect(reminders()).toHaveLength(1);
+      await app.request.put(url).send({ remindMinutes: 30 }).expect(200);
+      await seconds(60);
+      expect(reminders()).toHaveLength(2);
+      await app.request.put(url).send({}).expect(400);
+    });
   });
 });

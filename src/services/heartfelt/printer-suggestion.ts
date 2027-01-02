@@ -25,6 +25,8 @@ export interface SuggestionPrinter {
   minColours?: number | null;
   maxColours?: number | null;
   loaded: SpoolLeft[];
+  /** For a what-if: takes no print before this (epoch ms) */
+  outUntil?: number;
   /** Units already sent to this printer from the slicer and waiting to start; they print first */
   sentWaiting?: SentBacklog | null;
 }

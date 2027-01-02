@@ -43,6 +43,10 @@ export class FarmLiveSettings {
   @Column({ default: 10 })
   lowUseMinutes: number;
 
+  /** Remind once when a stopped printer still waits for someone after this many minutes (0 = never) */
+  @Column({ default: 30 })
+  remindMinutes: number;
+
   /** Guest access level per page (GuestPageAccess); null means the defaults (Live view only) */
   @Column({ type: "simple-json", nullable: true })
   guestPageAccess: Record<string, string> | null;

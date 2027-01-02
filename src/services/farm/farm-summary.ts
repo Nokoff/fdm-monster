@@ -65,6 +65,8 @@ export interface SummaryFacts {
   swaps?: string | null;
   /** With the patterns: the filament the open orders need (filament-need.ts) */
   filament?: string | null;
+  /** With the patterns: the room the coming week has (week-ahead.ts) */
+  ahead?: string | null;
   /** Printers that were found at a new address and followed there since the last summary */
   moved?: { printerName: string; toHost: string }[];
   /** In the evening: what each printer does tonight (night-outlook.ts) */
@@ -183,6 +185,7 @@ export function summaryMessage(f: SummaryFacts): { title: string; body: string }
   if (f.round) facts.push(f.round);
   if (f.swaps) facts.push(f.swaps);
   if (f.filament) facts.push(f.filament);
+  if (f.ahead) facts.push(f.ahead);
   if (f.moved?.length)
     facts.push(`New address, changed in the app: ${f.moved.map((m) => `${m.printerName} ${m.toHost}`).join(", ")}`);
   const work = [

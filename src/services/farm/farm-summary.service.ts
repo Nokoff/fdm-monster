@@ -17,6 +17,7 @@ import { filamentLine } from "@/services/heartfelt/filament-need";
 import { HeartfeltSyncService } from "@/services/heartfelt/heartfelt-sync.service";
 import { NextPrintService } from "@/services/heartfelt/next-print.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
+import { weekAheadLine } from "@/services/heartfelt/week-ahead";
 
 /** Farm fork: how the farm stands, in words: for the morning and evening summary and for a call to the owner. */
 export class FarmSummaryService {
@@ -88,6 +89,7 @@ export class FarmSummaryService {
       swaps: kind === "morning" ? await this.swaps(now) : null,
       // Enough to order filament by: once a week
       filament: tellsPatterns(kind, now) ? await this.filament() : null,
+      ahead: tellsPatterns(kind, now) ? await this.ahead(now) : null,
       moved: await this.printerAddressService.changesSince(since),
       tonight:
         kind === "evening"
@@ -120,6 +122,15 @@ export class FarmSummaryService {
       return filamentLine(await this.nextPrintService.filamentNeed());
     } catch (e) {
       this.logger.error(`Could not work out the filament for the open orders: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  private async ahead(now: number) {
+    try {
+      return weekAheadLine(await this.orderForecastService.weekAhead(now));
+    } catch (e) {
+      this.logger.error(`Could not work out the coming week: ${(e as Error).message}`);
       return null;
     }
   }

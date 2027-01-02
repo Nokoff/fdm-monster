@@ -6,7 +6,7 @@ import type { TaskService } from "@/services/interfaces/task.interfaces";
 import { TypeormService } from "@/services/typeorm/typeorm.service";
 import { FarmAlertService, type OpenFarmAlert } from "@/services/farm/farm-alert.service";
 import { FarmTimeService } from "@/services/farm/farm-time.service";
-import { LOW_USE_ID, notPrintingBecause } from "@/services/farm/farm-alerts";
+import { clock, LOW_USE_ID, notPrintingBecause } from "@/services/farm/farm-alerts";
 import { isStalledId } from "@/services/farm/silent-failures";
 import type { LivePrinterDto } from "@/services/farm/live-status.service";
 import { OrderForecastService } from "@/services/heartfelt/order-forecast.service";
@@ -31,6 +31,7 @@ export class FarmAlertTask implements TaskService {
   retryMs = 60_000;
   private retryAt = 0;
   private silentRetryAt = 0;
+  private remindRetryAt = 0;
   private readonly onceRetryAt = new Map<string, number>();
   /** A failed print's printer needs a moment to say what it does next */
   reprintHoldMs = 2 * 60_000;
@@ -57,12 +58,48 @@ export class FarmAlertTask implements TaskService {
     const attended = isAttended(now, await this.orderForecastService.attendedHours());
     await this.reportSilentFailures(now, attended);
     if (attended) {
+      await this.remind(now);
       await this.reportFilesDue(now);
       await this.reportReprints(now);
       await this.reportLowUse(printers, now);
     }
     // Last: counting hours must not hold up a message
     await this.farmTimeService.record(printers, this.farmAlertService.stalledPrinters(), now);
+  }
+
+  /**
+   * One more message about a printer that still waits for someone. Only while someone is there: what stops at night is
+   * reminded of in the morning. A printer gets one reminder at a time, also when what is wrong with it changes.
+   */
+  private async remind(now: number) {
+    const { remindMinutes } = await this.farmAlertService.getSettings();
+    if (!remindMinutes || now < this.remindRetryAt) return;
+    const waitMs = remindMinutes * 60_000;
+    const alerts = this.farmAlertService.stopped();
+    if (!alerts.length) return;
+    const rows = await this.repository.findBy({
+      key: In(alerts.map((a) => a.id)),
+      endedAt: IsNull(),
+      remindedAt: IsNull(),
+    });
+    const recent = await this.repository.findBy({ remindedAt: MoreThan(new Date(now - waitMs)) });
+    const due = alerts.filter((a) => {
+      const row = rows.find((r) => r.key === a.id);
+      if (!row || recent.some((r) => r.printerId === a.printerId)) return false;
+      // A stalled print has stood still for a while before anyone is told: it counts from then
+      const from = isStalledId(a.id) ? row.notifiedAt?.getTime() : Date.parse(a.since);
+      return from !== undefined && now - from >= waitMs;
+    });
+    if (!due.length) return;
+    const results = await this.notificationService.announce(NotificationEvent.Reminder, reminderMessage(due, now));
+    if (!results.some((r) => r.ok)) {
+      this.remindRetryAt = now + this.retryMs;
+      return;
+    }
+    for (const row of rows) {
+      if (due.some((a) => a.id === row.key)) await this.repository.update(row.id, { remindedAt: new Date(now) });
+    }
+    this.logger.log(`Reminded of ${due.length} printer(s) that wait for someone`);
   }
 
   /** Once per order and ship-by date */
@@ -180,6 +217,31 @@ export class FarmAlertTask implements TaskService {
       tags: ["zzz"],
     };
   }
+}
+
+function reminderMessage(alerts: OpenFarmAlert[], now: number) {
+  const since = (a: OpenFarmAlert) => clock(Date.parse(a.since), now);
+  // What an offline printer was printing can name a customer's engraving
+  const what = (a: OpenFarmAlert) => (a.detail && !a.id.endsWith(":offline") ? `${a.title}: ${a.detail}` : a.title);
+  const common = { tags: ["alarm_clock", "warning"], urgent: true };
+  // Two things can be wrong with one printer: the most serious comes first
+  const printers = alerts.filter((a, i) => alerts.findIndex((b) => b.printerId === a.printerId) === i);
+  if (printers.length > 1) {
+    return {
+      ...common,
+      title: `⏰ ${printers.length} printers still wait for someone`,
+      body: printers.map((a) => `${a.printerName}, since ${since(a)}: ${what(a)}`).join("\n"),
+    };
+  }
+  const [a] = printers;
+  return {
+    ...common,
+    title: `⏰ ${a.printerName} still waits for someone, since ${since(a)}`,
+    body: `${what(a)}\n${a.action}.`,
+    printerId: a.printerId!,
+    printerName: a.printerName,
+    offer: /^\d+:pause/.test(a.id) ? ("resume" as const) : undefined,
+  };
 }
 
 function silentFailureMessage(a: OpenFarmAlert) {

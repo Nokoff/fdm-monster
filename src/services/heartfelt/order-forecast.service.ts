@@ -17,6 +17,8 @@ import {
   plannedPrints,
 } from "./order-forecast";
 import { UNKNOWN_PRINT_SECONDS } from "./printer-suggestion";
+import { type WeekAhead, weekAhead, type WhatIf, whatIf, type WhatIfInput } from "./week-ahead";
+import { NotFoundException } from "@/exceptions/runtime.exceptions";
 
 export interface OrderForecast {
   at: string;
@@ -86,6 +88,20 @@ export class OrderForecastService {
     return printers.some(isWorking) ? checkNewOrders(toForecast, orderIds, printers, hours, now) : null;
   }
 
+  /** How much room the coming week has, per printer model */
+  async weekAhead(now = Date.now()): Promise<WeekAhead> {
+    const { toForecast, printers, hours } = await this.gather(now);
+    return weekAhead(toForecast, printers, hours, now);
+  }
+
+  /** Which orders would be late if this printer were out for some days. Changes nothing. */
+  async whatIf(input: WhatIfInput, now = Date.now()): Promise<WhatIf> {
+    const { toForecast, printers, hours } = await this.gather(now);
+    const answer = whatIf(toForecast, printers, input, hours, now);
+    if (!answer) throw new NotFoundException(`Printer ${input.printerId} not found`);
+    return answer;
+  }
+
   private async workOut(now: number): Promise<OrderForecast> {
     const { orders, toForecast, printers, hours } = await this.gather(now);
     const risks = forecastRisks(toForecast, printers, hours, now);
@@ -129,7 +145,7 @@ export class OrderForecastService {
     }));
 
     // Units on a printer now, or on one that dropped offline mid-print: null when it does not say when it ends
-    const onPrinter = new Map<string, number | null>();
+    const onPrinter = new Map<string, { endsAt: number | null; printerId: number }>();
     /** Finished a moment ago and not ticked off yet */
     const finished = new Set<string>();
     for (const p of live) {
@@ -137,7 +153,8 @@ export class OrderForecastService {
         if (p.online && p.state === "complete") finished.add(u.ref);
         else if (!p.online || p.state === "printing" || p.state === "paused") {
           const known = p.online && p.remainingSeconds !== null;
-          onPrinter.set(u.ref, known ? now + p.remainingSeconds! * 1000 : null);
+          const endsAt = known ? now + p.remainingSeconds! * 1000 : null;
+          onPrinter.set(u.ref, { endsAt, printerId: p.printerId });
         }
       }
     }
@@ -168,7 +185,7 @@ export class OrderForecastService {
             stageLabel: u.stage === "ready_for_print" ? "its print file is not on the farm yet" : stageLabel(u.stage),
             printSeconds: u.printSeconds ?? UNKNOWN_PRINT_SECONDS,
             sentToPrinterId: u.sentToPrinterId,
-            printing: running ? { endsAt: onPrinter.get(u.ref) ?? null } : null,
+            printing: running ? (onPrinter.get(u.ref) ?? { endsAt: null }) : null,
             printerModel: u.printerModel ?? u.printFile?.printer_model ?? null,
             filaments: u.filaments,
             colourCount: u.colourCount,

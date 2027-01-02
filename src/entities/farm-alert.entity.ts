@@ -49,4 +49,8 @@ export class FarmAlert {
   /** When FarmAlertTask sent a message about it. Prints, pauses and outages have their own notifications. */
   @Column({ type: "datetime", nullable: true })
   notifiedAt: Date | null;
+
+  /** When FarmAlertTask reminded someone that it still waits */
+  @Column({ type: "datetime", nullable: true })
+  remindedAt: Date | null;
 }

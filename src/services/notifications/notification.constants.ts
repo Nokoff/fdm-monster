@@ -12,6 +12,7 @@ export const NotificationEvent = {
   FilesDue: "orders.file_due",
   Reprint: "orders.reprint",
   NewOrder: "orders.new",
+  Reminder: "farm.reminder",
   LowUse: "farm.low_use",
   SilentFailure: "farm.silent_failure",
   MorningSummary: "farm.morning",
@@ -30,6 +31,7 @@ export type FarmEventKey = (typeof NotificationEvent)[
   | "FilesDue"
   | "Reprint"
   | "NewOrder"
+  | "Reminder"
   | "WeeklyReport"
   | "BestRound"];
 export type NotificationEventKey = (typeof NotificationEvent)[keyof typeof NotificationEvent];
@@ -51,6 +53,7 @@ export const defaultNotificationEvents: NotificationEventKey[] = [
   NotificationEvent.FilesDue,
   NotificationEvent.Reprint,
   NotificationEvent.NewOrder,
+  NotificationEvent.Reminder,
   NotificationEvent.LowUse,
   NotificationEvent.SilentFailure,
   NotificationEvent.MorningSummary,

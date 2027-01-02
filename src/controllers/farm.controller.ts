@@ -40,8 +40,14 @@ const alertSettingsSchema = z
   .object({
     lowUseBelow: z.number().int().min(0).max(100).optional(),
     lowUseMinutes: z.number().int().min(1).max(1440).optional(),
+    remindMinutes: z.number().int().min(0).max(1440).optional(),
   })
-  .refine((v) => v.lowUseBelow !== undefined || v.lowUseMinutes !== undefined, "Send lowUseBelow or lowUseMinutes");
+  .refine((v) => Object.values(v).some((x) => x !== undefined), "Send lowUseBelow, lowUseMinutes or remindMinutes");
+const whatIfQuery = z.object({
+  printerId: z.coerce.number().int().positive(),
+  days: z.coerce.number().int().min(1).max(14),
+  finishPrint: z.enum(["true", "false"]).default("false"),
+});
 const repairSchema = z
   .object({
     patternId: z.string().trim().min(1).max(200).optional(),
@@ -182,6 +188,21 @@ export class FarmController {
   @route("/live/day")
   async liveDay(_req: Request, res: Response) {
     res.send(await this.nextPrintService.dayPlan());
+  }
+
+  /** How much room the printers have in the coming 7 days, per model. Staff only. */
+  @GET()
+  @route("/live/ahead")
+  async liveAhead(_req: Request, res: Response) {
+    res.send(await this.orderForecastService.weekAhead());
+  }
+
+  /** Which orders would be late if a printer were out for some days. Only works it out. Staff only. */
+  @GET()
+  @route("/live/what-if")
+  async liveWhatIf(req: Request, res: Response) {
+    const query = await validateInput(req.query, whatIfQuery);
+    res.send(await this.orderForecastService.whatIf({ ...query, finishPrint: query.finishPrint === "true" }));
   }
 
   /** The filament the open orders still need, per colour. Staff only. */

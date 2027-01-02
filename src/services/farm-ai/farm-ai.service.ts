@@ -24,6 +24,8 @@ import {
   patternFacts,
   repairFacts,
   filamentFacts,
+  weekAheadFacts,
+  whatIfFacts,
   printerFacts,
   printHistoryFacts,
   dayFacts,
@@ -335,6 +337,33 @@ export class FarmAiService {
           "The grams of each filament that the units still to print in the open orders need. What is in stock is not known, only what is left on loaded spools that report it. Use it for what filament to buy.",
         inputSchema: z.object({}),
         run: async () => JSON.stringify(filamentFacts(await this.nextPrintService.filamentNeed())),
+      }),
+      betaZodTool({
+        name: "week_ahead",
+        description:
+          "The coming 7 days per printer model: the units still to print, when the last of them ends, and how many more prints fit in after them (room), counted in prints of printHours. Units without a print file count as if it came now. Use it for whether more orders can be taken, or which model is the bottleneck.",
+        inputSchema: z.object({}),
+        run: async () => JSON.stringify(weekAheadFacts(await this.orderForecastService.weekAhead())),
+      }),
+      betaZodTool({
+        name: "what_if_printer_out",
+        description:
+          "Works out which orders would be late if one printer were out of use for a number of days, against the plan as it is now. It changes nothing. For a printer that is out of use already, it compares having it back after those days with not having it back.",
+        inputSchema: z.object({
+          printer: z.string().describe("The printer's name"),
+          days: z.number().int().min(1).max(14),
+          finishPrint: z
+            .boolean()
+            .describe("True when the print under way can end first, false when it is lost and must be printed again"),
+        }),
+        run: async ({ printer, days, finishPrint }) => {
+          const wanted = printer.trim().toLowerCase();
+          const all = await this.farmAlertService.listLive();
+          const found = all.find((p) => p.name.trim().toLowerCase() === wanted);
+          if (!found) return `No such printer. The printers are: ${all.map((p) => p.name).join(", ")}`;
+          const input = { printerId: found.printerId, days, finishPrint };
+          return JSON.stringify(whatIfFacts(await this.orderForecastService.whatIf(input)));
+        },
       }),
       betaZodTool({
         name: "week_figures",
